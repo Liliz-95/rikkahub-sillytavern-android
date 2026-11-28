@@ -190,6 +190,9 @@ chaquopy {
 android {
     namespace = "me.rerere.rikkahub"
     compileSdk = 37
+    lint {
+        xmlReport = true
+    }
     // 显式钉住 NDK 版本，取值见 gradle.properties 的 rikkahub.ndkVersion。
     // 不写这一行时 AGP 会用自带默认值，导致 CI 每次构建重新下载整个 NDK。
     ndkVersion = nativeNdkVersion
