@@ -1,0 +1,79 @@
+name: Linchuan life stage one
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [linchuan-official]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: jetbrains
+          java-version: '21'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: web-ui/pnpm-lock.yaml
+      - name: Install web dependencies
+        working-directory: web-ui
+        run: pnpm install --frozen-lockfile
+      - name: Configure existing signing and evaluation Firebase
+        env:
+          KEYSTORE_B64: ${{ secrets.LINCHUAN_SIGNING_KEYSTORE_B64 }}
+          SIGNING_PASSWORD: ${{ secrets.LINCHUAN_SIGNING_PASSWORD }}
+        run: |
+          test -n "$KEYSTORE_B64" && test -n "$SIGNING_PASSWORD"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > app/linchuan-release.p12
+          printf 'storeFile=linchuan-release.p12\nstorePassword=%s\nkeyAlias=linchuan\nkeyPassword=%s\n' "$SIGNING_PASSWORD" "$SIGNING_PASSWORD" > local.properties
+          cat > app/google-services.json <<'JSON'
+          {"project_info":{"project_number":"123456789012","project_id":"linchuan-base-eval","storage_bucket":"linchuan-base-eval.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456789012:android:1234567890abcdef","android_client_info":{"package_name":"cn.linchuan.android"}},"api_key":[{"current_key":"evaluation-only-no-service"}]}],"configuration_version":"1"}
+          JSON
+      - name: Life domain tests
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :life:testDebugUnitTest --stacktrace --console=plain
+      - name: Build signed stage APK
+        run: ./gradlew --no-daemon :app:assembleGithubDebug --stacktrace --console=plain
+      - name: Verify package and existing certificate
+        env:
+          EXPECTED_CERT: ${{ secrets.LINCHUAN_SIGNING_CERT_SHA256 }}
+        run: |
+          apk=$(find app/build/outputs/apk/github/debug -name '*universal*.apk' -print -quit)
+          test -n "$apk" && test -n "$EXPECTED_CERT"
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
+          "$apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/apk-cert.txt"
+          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-cert.txt" | head -1 | tr '[:upper:]' '[:lower:]' | tr -d ':[:space:]')
+          expected=$(printf '%s' "$EXPECTED_CERT" | tr '[:upper:]' '[:lower:]' | tr -d ':[:space:]')
+          test "$actual" = "$expected"
+          "$aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
+          grep "package: name='cn.linchuan.android'" "$RUNNER_TEMP/apk-badging.txt"
+          sha256sum "$apk" > app/build/outputs/apk/github/debug/SHA256SUMS
+      - name: Upload signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: linchuan-official-stage-one-apk
+          if-no-files-found: error
+          path: |
+            app/build/outputs/apk/github/debug/*universal*.apk
+            app/build/outputs/apk/github/debug/SHA256SUMS
+      - name: Upload life test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: life-domain-tests
+          path: life/build/test-results/testDebugUnitTest/

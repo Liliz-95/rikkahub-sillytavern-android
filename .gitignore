@@ -11,3 +11,6 @@ local.properties
 .cursor
 .history
 .kotlin
+*.p12
+*.jks
+*.keystore
