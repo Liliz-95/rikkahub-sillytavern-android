@@ -52,6 +52,16 @@ data class LifeSlot(val mode: LifeMode, val at: Long, val day: String) {
 }
 
 object LifeTaskClock {
+    fun nextModelSlot(state: LifeState, now: Long): LifeSlot {
+        val zone = ZoneId.of(state.configuration.zoneId)
+        val day = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().toString()
+        val configuration = if (state.lastPlannedDay == day) state.configuration.copy(actionTimes = emptyList()) else state.configuration
+        val regular = next(now, configuration)
+        val dynamic = state.events.filter { it.category == "FREE_WINDOW" && it.status == EventStatus.PLANNED &&
+            it.startsAt > now && Instant.ofEpochMilli(it.startsAt).atZone(zone).toLocalDate().toString() == day }
+            .minByOrNull { it.startsAt }?.let { LifeSlot(LifeMode.MAIN_ACTION, it.startsAt, day) }
+        return if (dynamic != null && dynamic.at < regular.at) dynamic else regular
+    }
     /** Only future slots. Doze/reboot never queues a burst of missed actions. */
     fun next(now: Long, zoneId: String): LifeSlot {
         return next(now, LifeConfiguration(zoneId = zoneId))

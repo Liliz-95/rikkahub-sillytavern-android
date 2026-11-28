@@ -106,4 +106,12 @@ class EventEngineTest {
         assertEquals(bound, EventEngine.acceptPlannedEvent(bound, 0, 0, weekly.copy(outcome = outcome)))
         assertNull(EventEngine.visibleEvents(bound, 150).single().revealedSummary)
     }
+    @Test fun futureFastModelWordingCannotLeakOutcomeThroughTitleDetails() {
+        val state = planned().copy(events = listOf(event.copy(privateDescription = "SECRET_SUCCESS_TITLE")))
+        assertNull(EventEngine.visibleEvents(state, 150).single().revealedDescription)
+        assertEquals("SECRET_SUCCESS_TITLE", EventEngine.visibleEvents(EventEngine.advance(state, 200), 200).single().revealedDescription)
+        val independentPlan = state.copy(events = listOf(event.copy(outcome = null,
+            privateDescription = "主模型自行决定的周末读书计划", descriptionSafeForMain = true)))
+        assertEquals("主模型自行决定的周末读书计划", EventEngine.visibleEvents(independentPlan, 150).single().revealedDescription)
+    }
 }

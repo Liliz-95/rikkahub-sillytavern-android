@@ -26,7 +26,9 @@ import kotlinx.serialization.encodeToString
 @Serializable
 private data class PlannedLifeActivity(val title: String, val startsAt: Long, val endsAt: Long,
     val outcomeSlot: Int? = null, val outcomeSummary: String? = null,
-    val placeId: String? = null, val travelMode: String = "walking", val existingEventId: String? = null)
+    val placeId: String? = null, val travelMode: String = "walking", val existingEventId: String? = null,
+    val category: String = "ACTIVITY", val kind: LifeActivityType = LifeActivityType.OTHER,
+    val rigid: Boolean = false, val opportunityId: String? = null)
 
 /** Finite scheduled model windows. This never runs a foreground chat or any real-world tool. */
 class LifeSimulationWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -41,9 +43,12 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
             val mode = LifeMode.valueOf(inputData.getString("mode") ?: return Result.failure())
             require(mode in setOf(LifeMode.FAST_DAY, LifeMode.FAST_WEEK, LifeMode.FAST_MONTH, LifeMode.MAIN_ACTION))
             // Delayed action windows are skipped, never replayed in a burst after reboot/Doze.
-            if (now < scheduled || now - scheduled > TimeUnit.HOURS.toMillis(1)) return Result.success()
+            if (now < scheduled) return Result.retry()
+            val currentDay = Instant.ofEpochMilli(now).atZone(ZoneId.of(state.configuration.zoneId)).toLocalDate().toString()
+            if (mode == LifeMode.MAIN_ACTION && now - scheduled > TimeUnit.HOURS.toMillis(1)) return Result.success()
+            if (mode != LifeMode.MAIN_ACTION && inputData.getString("day") != currentDay) return Result.success()
             if (mode == LifeMode.MAIN_ACTION && state.events.any {
-                it.status == EventStatus.RUNNING && it.startsAt <= now && now < it.endsAt
+                it.status == EventStatus.RUNNING && it.category != "FREE_WINDOW" && it.startsAt <= now && now < it.endsAt
             }) return Result.success()
             val settings = GlobalContext.get().get<SettingsStore>().settingsFlow.first()
             val assistant = settings.assistants.find { it.id.toString() == roleId } ?: return Result.success()
@@ -51,11 +56,14 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
             if (config.mainModelId.isBlank() || config.fastModelId.isBlank()) return Result.success()
             val request = LifeRequests.build(mode, config.mainModelId, config.fastModelId, assistant.systemPrompt,
                 state, now, maxContextChars = config.maxContextChars, maxOutputTokens = config.maxOutputTokens)
-            val contract = if (mode == LifeMode.FAST_MONTH) "\n只返回JSON对象{\"summary\":\"最多2000字的已发生事实摘要及可能环境机会\"}，机会不当作已发生，不作新决定、不写入活动或偏好。" else
+            val contract = (if (mode == LifeMode.FAST_MONTH) "\n只返回JSON对象{\"summary\":\"最多2000字的已发生事实摘要及可能环境机会\"}，机会不当作已发生，不作新决定、不写入活动或偏好。" else
                 "\n只返回 JSON 数组，每项为 title、startsAt、endsAt（UTC毫秒），可选 placeId、travelMode(walking/driving/transit)。placeId只可用提供的已验证地点ID，地点未知则为null。路线时间由程序核验，安排须留出通勤空档。最多16项，只能安排未来事件，不能覆盖已有承诺。可以返回空数组。不填写情绪或真实用户位置。不执行购物、设备操作或健康读取。"
+                ) + "\nkind使用WORK/MEETING/MEAL/SLEEP/EXERCISE/TRAVEL/LEISURE/SOCIAL/ERRAND/OTHER，程序仅以中性模板标题提前展示，模型title详情在事件结束前保密。" +
+                (if (mode == LifeMode.FAST_DAY) "\n按当天忙闲同时输出0至3个自由窗口，category=FREE_WINDOW，不能与固定活动重叠；这些窗口决定主模型何时可以行动，不得为兴趣或购物另增唤醒。其他事件category=ACTIVITY。新活动安排在当前时间至少一分钟以后。" else "") +
+                (if (fastMode(mode)) "\n仅客观刚性工作/会议/通勤可设rigid=true。周末和其他非刚性活动只能作为环境机会，程序不会把它们排入已接受日程，由主模型在已有窗口自主决定。" else "\n可用opportunityId表示自主选择已有环境机会，也可不选择。不需要用户逐项审批，不增加额外唤醒。")
             val rolls = if (mode == LifeMode.FAST_DAY) List(16) { SecureRandom().nextInt(100) + 1 } else emptyList()
             val privateInput = Json.encodeToString(rolls)
-            val needsOutcome = state.events.filter { it.status == EventStatus.PLANNED && it.outcome == null && it.startsAt >= now }.map { it.id }
+            val needsOutcome = state.events.filter { it.status == EventStatus.PLANNED && it.category == "ACTIVITY" && it.outcome == null && it.startsAt >= now }.map { it.id }
             val diceContract = if (rolls.isNotEmpty()) "\n本地骰子槽(索引从0)=$privateInput。需要客观随机结果的事件可绑定唯一 outcomeSlot，并输出 outcomeSummary，按${config.outcomeWeights.weights}档位概率叙述。已有计划可使用existingEventId绑定结果，只允许这些ID：$needsOutcome，保持title、起止及placeId完全不变，不重复创建承诺。不得选择重掷，日常吃饭睡眠及亲密背景无须骰子。结果只入隐藏字段，title只写中性安排。" else ""
             val bounded = request.copy(system = request.system + contract,
                 context = request.context + diceContract)
@@ -76,12 +84,17 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                 }
                 val activities = Json.decodeFromString<List<PlannedLifeActivity>>(raw)
                 require(activities.size <= 16)
+                require(activities.count { it.category == "FREE_WINDOW" } <= 3)
                 val assigned = activities.mapNotNull { it.outcomeSlot }
                 require(assigned.distinct().size == assigned.size)
                 val bindings = activities.mapNotNull { it.existingEventId }
                 require(bindings.distinct().size == bindings.size)
-                activities.mapIndexed { index, activity ->
+                val opportunities = mutableListOf<LifeOpportunity>()
+                val eventTravelModes = mutableMapOf<String, String>()
+                activities.mapIndexedNotNull { index, activity ->
                     require(activity.title.isNotBlank() && activity.title.length <= 200)
+                    require(activity.category == "ACTIVITY" || (mode == LifeMode.FAST_DAY && activity.category == "FREE_WINDOW"))
+                    if (activity.category == "FREE_WINDOW") require(activity.outcomeSlot == null && activity.existingEventId == null)
                     require(activity.startsAt >= now && activity.endsAt > activity.startsAt)
                     require(activity.endsAt <= now + TimeUnit.DAYS.toMillis(32))
                     val roleDate = Instant.ofEpochMilli(scheduled).atZone(ZoneId.of(config.zoneId)).toLocalDate()
@@ -91,7 +104,14 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                         val monday = roleDate.plusDays(1)
                         require(!activityDate.isBefore(monday) && activityDate.isBefore(monday.plusDays(7)))
                     }
-                    require(state.events.none { it.id != activity.existingEventId && it.status in setOf(EventStatus.PLANNED, EventStatus.RUNNING, EventStatus.COMPLETED) &&
+                    if (!LifePlanningPolicy.canSchedule(mode, activity.kind, activity.rigid,
+                        activity.category == "FREE_WINDOW", activity.existingEventId != null, activity.placeId != null)) {
+                        require(fastMode(mode) && activity.existingEventId == null && activity.opportunityId == null)
+                        val summary = if (mode == LifeMode.FAST_DAY) "${activity.kind.neutralTitle}的可选模拟机会" else activity.title
+                        opportunities += LifeOpportunity("$runId:offer:$index", summary, activity.startsAt, activity.endsAt, runId)
+                        return@mapIndexedNotNull null
+                    }
+                    require(state.events.none { it.id != activity.existingEventId && it.category != "FREE_WINDOW" && it.status in setOf(EventStatus.PLANNED, EventStatus.RUNNING, EventStatus.COMPLETED) &&
                         activity.startsAt < it.endsAt && activity.endsAt > it.startsAt })
                     val outcome = activity.outcomeSlot?.let { slot ->
                         require(mode == LifeMode.FAST_DAY && slot in rolls.indices)
@@ -104,32 +124,43 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                     if (activity.existingEventId != null) {
                         require(mode == LifeMode.FAST_DAY && activity.existingEventId in needsOutcome && outcome != null)
                         val existing = state.events.first { it.id == activity.existingEventId }
-                        require(existing.title == activity.title && existing.startsAt == activity.startsAt &&
+                        require(existing.startsAt == activity.startsAt &&
                             existing.endsAt == activity.endsAt && existing.placeId == activity.placeId)
                         existing.copy(outcome = outcome)
-                    } else LifeEvent("$runId:$index", roleId, activity.title, activity.startsAt, activity.endsAt,
-                        outcome = outcome, placeId = activity.placeId)
+                    } else {
+                        activity.opportunityId?.let { id ->
+                            require(mode == LifeMode.MAIN_ACTION)
+                            val offer = state.opportunities.first { it.id == id && it.status == "OPEN" && it.expiresAt > now }
+                            require(activity.startsAt >= offer.availableFrom && activity.endsAt <= offer.expiresAt)
+                        }
+                        eventTravelModes["$runId:$index"] = activity.travelMode
+                        LifeEvent("$runId:$index", roleId,
+                        if (activity.category == "FREE_WINDOW") "自由活动窗口" else activity.kind.neutralTitle,
+                        activity.startsAt, activity.endsAt, outcome = outcome, placeId = activity.placeId,
+                        category = activity.category,
+                        privateDescription = if (mode == LifeMode.FAST_DAY && activity.kind in setOf(LifeActivityType.MEAL, LifeActivityType.SLEEP)) "" else activity.title,
+                        opportunityId = activity.opportunityId, descriptionSafeForMain = mode != LifeMode.FAST_DAY)
+                    }
                 }.also { events ->
                     val ordered = events.sortedBy { it.startsAt }
                     require(ordered.zipWithNext().all { (a, b) -> a.endsAt <= b.startsAt })
                 }.let { events ->
                     val timeline = (events + state.events.filter { it.status in setOf(EventStatus.PLANNED, EventStatus.RUNNING, EventStatus.COMPLETED) })
-                        .distinctBy { it.id }.sortedBy { it.startsAt }
+                        .filter { it.category != "FREE_WINDOW" }.distinctBy { it.id }.sortedBy { it.startsAt }
                     val transit = mutableListOf<LifeEvent>()
                     val newIds = events.filter { event -> state.events.none { it.id == event.id } }.map { it.id }.toSet()
                     for ((previous, next) in timeline.zipWithNext()) {
-                        val index = events.indexOfFirst { it.id == next.id }
                         if ((next.id !in newIds && previous.id !in newIds) || previous.placeId == next.placeId) continue
                         val origin = config.places.find { it.id == previous.placeId } ?: continue
                         val destination = config.places.find { it.id == next.placeId } ?: continue
                         val route = AmapLifeService(applicationContext).route(origin, destination,
-                            activities.getOrNull(index)?.travelMode ?: "walking", config.mapCity)
+                            eventTravelModes[next.id] ?: "walking", config.mapCity)
                         val departure = maxOf(now, previous.endsAt)
                         val arrival = departure + route.durationSeconds * 1000
                         require(arrival <= next.startsAt) { "Insufficient verified travel time" }
-                        if (arrival > departure) transit += LifeEvent("$runId:travel:${next.id}", roleId, "通勤途中（模拟）", departure, arrival)
+                        if (arrival > departure) transit += LifeEvent("$runId:travel:${next.id}", roleId, "通勤途中（模拟）", departure, arrival, category = "COMMUTE")
                     }
-                    LifeModelResult(events + transit)
+                    LifeModelResult(events + transit, opportunities = opportunities)
                 }
             }
             LifeWorker.recover(applicationContext)
@@ -145,6 +176,8 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
             }
         }
     }
+
+    private fun fastMode(mode: LifeMode) = mode.name.startsWith("FAST_")
 }
 
 object LifeSimulationScheduler {
@@ -157,11 +190,21 @@ object LifeSimulationScheduler {
     fun schedule(context: Context, state: LifeState) {
         if (!state.enabled) return
         val now = System.currentTimeMillis()
-        val slot = LifeTaskClock.next(now, state.configuration)
+        val slot = LifeTaskClock.nextModelSlot(state, now)
+        enqueue(context, state, slot, now)
+    }
+    /** Explicit user action only; database uniqueness still enforces one FAST_DAY reservation per day. */
+    fun initializeToday(context: Context, state: LifeState) {
+        require(state.enabled && state.configuration.fastModelId.isNotBlank())
+        val now = System.currentTimeMillis()
+        val day = Instant.ofEpochMilli(now).atZone(ZoneId.of(state.configuration.zoneId)).toLocalDate().toString()
+        enqueue(context, state, LifeSlot(LifeMode.FAST_DAY, now, day), now)
+    }
+    private fun enqueue(context: Context, state: LifeState, slot: LifeSlot, now: Long) {
         val work = OneTimeWorkRequestBuilder<LifeSimulationWorker>()
             .setInputData(workDataOf("role" to state.roleId, "epoch" to state.epoch, "mode" to slot.mode.name,
                 "scheduled" to slot.at, "day" to slot.day))
-            .setInitialDelay(slot.at - now, TimeUnit.MILLISECONDS)
+            .setInitialDelay((slot.at - now).coerceAtLeast(0), TimeUnit.MILLISECONDS)
             .addTag("life:${state.roleId}").build()
         WorkManager.getInstance(context).enqueueUniqueWork("life-model:${slot.runId(state.roleId, state.epoch)}",
             ExistingWorkPolicy.KEEP, work)

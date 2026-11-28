@@ -27,4 +27,15 @@ class LifeTaskClockTest {
         val monthEnd = Instant.parse("2026-11-30T11:59:00Z").toEpochMilli()
         assertEquals(LifeMode.FAST_MONTH, LifeTaskClock.next(monthEnd, "Asia/Shanghai").mode)
     }
+    @Test fun dailyFreeWindowsReplaceFallbackActionsAndBusyDayDoesNotWakeMain() {
+        val now = Instant.parse("2026-11-28T00:00:00Z").toEpochMilli()
+        val configuration = LifeConfiguration(zoneId = "Asia/Shanghai")
+        val busy = LifeState("a", enabled = true, configuration = configuration, lastPlannedDay = "2026-11-28")
+        assertEquals(LifeMode.FAST_DAY, LifeTaskClock.nextModelSlot(busy, now).mode)
+        val at = Instant.parse("2026-11-28T01:00:00Z").toEpochMilli()
+        val free = busy.copy(events = listOf(LifeEvent("free", "a", "自由窗口", at, at + 1800000, category = "FREE_WINDOW")))
+        val slot = LifeTaskClock.nextModelSlot(free, now)
+        assertEquals(LifeMode.MAIN_ACTION, slot.mode)
+        assertEquals(at, slot.at)
+    }
 }

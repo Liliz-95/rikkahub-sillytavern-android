@@ -8,6 +8,12 @@ enum class EventStatus { PLANNED, RUNNING, COMPLETED, CANCELLED, SKIPPED, FAILED
 @Serializable
 enum class OutcomeLevel { VERY_BAD, BAD, NEUTRAL, GOOD, VERY_GOOD }
 
+@Serializable
+enum class LifeActivityType(val neutralTitle: String) {
+    WORK("工作安排"), MEETING("会议"), MEAL("用餐"), SLEEP("休息"), EXERCISE("运动"),
+    TRAVEL("出行"), LEISURE("兴趣活动"), SOCIAL("社交安排"), ERRAND("日常事务"), OTHER("生活活动")
+}
+
 /** Configuration is captured when a result is drawn, never reapplied to an existing event. */
 @Serializable
 data class OutcomeWeights(val weights: List<Int> = listOf(3, 12, 25, 55, 5)) {
@@ -47,11 +53,27 @@ data class LifeEvent(
     val endsAt: Long,
     val status: EventStatus = EventStatus.PLANNED,
     val outcome: HiddenOutcome? = null,
-    val placeId: String? = null
+    val placeId: String? = null,
+    val category: String = "ACTIVITY",
+    val privateDescription: String = "",
+    val opportunityId: String? = null,
+    val descriptionSafeForMain: Boolean = false
 ) {
     init {
         require(id.isNotBlank() && roleId.isNotBlank())
         require(endsAt > startsAt)
+        require(category in setOf("ACTIVITY", "FREE_WINDOW", "COMMUTE"))
+        require(category != "FREE_WINDOW" || outcome == null)
+        require(privateDescription.length <= 2000)
+    }
+}
+
+@Serializable
+data class LifeOpportunity(val id: String, val summary: String, val availableFrom: Long, val expiresAt: Long,
+    val sourceRunId: String, val status: String = "OPEN") {
+    init {
+        require(id.isNotBlank() && sourceRunId.isNotBlank() && summary.length in 1..500)
+        require(expiresAt > availableFrom && status in setOf("OPEN", "ACCEPTED", "EXPIRED"))
     }
 }
 
@@ -65,7 +87,9 @@ data class LifeState(
     val lastAdvancedAt: Long = Long.MIN_VALUE,
     val events: List<LifeEvent> = emptyList(),
     val configuration: LifeConfiguration = LifeConfiguration(),
-    val monthlySummary: String = ""
+    val monthlySummary: String = "",
+    val lastPlannedDay: String = "",
+    val opportunities: List<LifeOpportunity> = emptyList()
 ) {
     init {
         require(roleId.isNotBlank() && epoch >= 0 && configVersion >= 0)
@@ -83,7 +107,9 @@ data class VisibleEvent(
     val endsAt: Long,
     val status: EventStatus,
     val revealedSummary: String? = null,
-    val placeId: String? = null
+    val placeId: String? = null,
+    val category: String = "ACTIVITY",
+    val revealedDescription: String? = null
 )
 
 object EventEngine {
@@ -96,6 +122,8 @@ object EventEngine {
         epoch = state.epoch + 1,
         events = emptyList(),
         monthlySummary = "",
+        lastPlannedDay = "",
+        opportunities = emptyList(),
         lastAdvancedAt = Long.MIN_VALUE
     )
 
@@ -128,6 +156,9 @@ object EventEngine {
         if (!state.enabled || now <= state.lastAdvancedAt) return state
         return state.copy(
             lastAdvancedAt = now,
+            opportunities = state.opportunities.map {
+                if (it.status == "OPEN" && now >= it.expiresAt) it.copy(status = "EXPIRED") else it
+            },
             events = state.events.map { event ->
                 if (event.status != EventStatus.PLANNED && event.status != EventStatus.RUNNING) event else event.copy(
                     status = when {
@@ -169,7 +200,11 @@ object EventEngine {
             revealedSummary = event.outcome?.summary?.takeIf {
                 event.status == EventStatus.COMPLETED && now >= event.endsAt
             },
-            placeId = event.placeId
+            placeId = event.placeId,
+            category = event.category,
+            revealedDescription = event.privateDescription.takeIf {
+                (event.descriptionSafeForMain || (event.status == EventStatus.COMPLETED && now >= event.endsAt)) && it.isNotBlank()
+            }
         )
     }
 }

@@ -39,6 +39,6 @@ class LifeModelGateway(private val providers: ProviderManager, private val repos
         val usage = result.usage
         val actual = usage?.let { it.promptTokens + it.completionTokens }?.takeIf { it > 0 } ?: run.reservedTokens
         val output = decodeOutput(result.message.toText())
-        return repository.complete(run.id, actual, output.events, output.monthlySummary)
+        return repository.complete(run.id, actual, output.events, output.monthlySummary, output.opportunities)
     }
 }

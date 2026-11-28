@@ -100,7 +100,7 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                     item { OutlinedTextField(value = outputLimit, onValueChange = { outputLimit = it }, label = { Text("单次输出 Token 上限") }) }
                     item { OutlinedTextField(value = worldSummary, onValueChange = { worldSummary = it }, label = { Text("快速模型所需的职业与作息摘要（最多2000字）") }) }
                     item { OutlinedTextField(value = dailyAt, onValueChange = { dailyAt = it }, label = { Text("每日模拟时间 HH:mm") }) }
-                    item { OutlinedTextField(value = actionsAt, onValueChange = { actionsAt = it }, label = { Text("行动窗口 HH:mm，逗号分隔，最多3次") }) }
+                    item { OutlinedTextField(value = actionsAt, onValueChange = { actionsAt = it }, label = { Text("默认行动时间 HH:mm，日模拟可按忙闲调整，最多3次") }) }
                     item { OutlinedTextField(value = weeklyAt, onValueChange = { weeklyAt = it }, label = { Text("周日计划时间 HH:mm") }) }
                     item { OutlinedTextField(value = monthlyAt, onValueChange = { monthlyAt = it }, label = { Text("月底总结时间 HH:mm") }) }
                     item {
@@ -129,6 +129,18 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                     }
                 }
                 if (events.isEmpty()) item { Text("暂无事件。这里仅展示已保存的模拟安排与事实。") }
+                if (state?.enabled == true && state.configuration.fastModelId.isNotBlank() && state.configuration.mainModelId.isNotBlank()) item {
+                    TextButton(onClick = {
+                        val roleId = selected ?: return@TextButton
+                        scope.launch {
+                            runCatching {
+                                val snapshot = repository.change(roleId) { it }
+                                me.rerere.rikkahub.data.ai.LifeSimulationScheduler.initializeToday(context, snapshot)
+                            }.onFailure { error = "今日初始化未启动，请检查配置。" }
+                        }
+                    }) { Text("手动初始化今日剩余日程（使用快速模型预算）") }
+                    Text("每日最多一次；已有调用或预算预留时不会重复请求。")
+                }
                 state?.monthlySummary?.takeIf { it.isNotBlank() }?.let { summary ->
                     item { Text("月度摘要（模型整理，原始事实以时间线为准）\n$summary") }
                 }
@@ -179,6 +191,7 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                                 EventStatus.FAILED -> "未完成"
                             })
                             event.revealedSummary?.let { Text(it) }
+                            event.revealedDescription?.let { Text(it) }
                         }
                     }
                 }

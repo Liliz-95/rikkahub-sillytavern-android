@@ -46,7 +46,8 @@ interface LifeDao {
 data class LifeRunSummary(val mode: String, val status: String, val day: String, val reservedTokens: Int, val actualTokens: Int?)
 data class LifeOverview(val roleId: String, val enabled: Boolean, val configVersion: Long,
     val configuration: LifeConfiguration, val events: List<VisibleEvent>, val monthlySummary: String)
-data class LifeModelResult(val events: List<LifeEvent> = emptyList(), val monthlySummary: String? = null)
+data class LifeModelResult(val events: List<LifeEvent> = emptyList(), val monthlySummary: String? = null,
+    val opportunities: List<LifeOpportunity> = emptyList())
 
 @Serializable
 private data class LifeArchive(val version: Int = 1, val states: List<LifeState>, val runs: List<LifeRun>)
@@ -136,13 +137,27 @@ class LifeRepository(private val db: LifeDatabase) {
         db.dao().insert(run)
         true
     }
-    suspend fun complete(runId: String, actualTokens: Int, events: List<LifeEvent>, monthlySummary: String? = null): Boolean = db.withTransaction {
+    suspend fun complete(runId: String, actualTokens: Int, events: List<LifeEvent>, monthlySummary: String? = null,
+        opportunities: List<LifeOpportunity> = emptyList()): Boolean = db.withTransaction {
         require(actualTokens >= 0)
         val run = db.dao().run(runId) ?: return@withTransaction false
         if (run.status != "RESERVED") return@withTransaction false
         var state = read(run.roleId)
         val valid = state.enabled && state.epoch == run.epoch && state.configVersion == run.configVersion
         if (valid) {
+            if (opportunities.isNotEmpty()) {
+                require(run.mode.startsWith("FAST_") && opportunities.size <= 16 && opportunities.all { it.sourceRunId == run.id })
+                state = state.copy(opportunities = (state.opportunities + opportunities).distinctBy { it.id })
+            }
+            val accepted = events.filter { event -> state.events.none { it.id == event.id } }.mapNotNull { it.opportunityId }.toSet()
+            if (accepted.isNotEmpty()) {
+                require(run.mode == "MAIN_ACTION")
+                require(accepted.all { id -> state.opportunities.any { it.id == id && it.status == "OPEN" } })
+                state = state.copy(opportunities = state.opportunities.map {
+                    if (it.id in accepted) it.copy(status = "ACCEPTED") else it
+                })
+            }
+            if (run.mode == "FAST_DAY") state = state.copy(lastPlannedDay = run.day)
             if (monthlySummary != null) {
                 require(run.mode == "FAST_MONTH" && monthlySummary.length in 1..2000 && events.isEmpty())
                 state = state.copy(monthlySummary = monthlySummary)
