@@ -4,13 +4,18 @@ import android.util.Log
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.asr.ASRProviderSetting
+import me.rerere.rikkahub.data.datastore.DEFAULT_SYSTEM_TTS_ID
 import me.rerere.tts.provider.TTSProviderSetting
 
 /**
@@ -52,7 +57,20 @@ internal object ForeignBackupCompat {
                 val kept = value.filter { readable(json, it) }
                 if (kept.size == value.size) continue
                 Log.w(TAG, "settings.$field 丢掉 ${value.size - kept.size} 个本地读不懂的条目")
-                root[field] = JsonArray(kept)
+                val remaining = if (field == "ttsProviders" && kept.isEmpty()) {
+                    listOf(json.encodeToJsonElement(
+                        TTSProviderSetting.serializer(),
+                        TTSProviderSetting.SystemTTS(id = DEFAULT_SYSTEM_TTS_ID)
+                    ))
+                } else kept
+                root[field] = JsonArray(remaining)
+                val selectionField = if (field == "ttsProviders") "selectedTTSProviderId" else "selectedASRProviderId"
+                val selected = root[selectionField]?.let { (it as? JsonPrimitive)?.contentOrNull }
+                val availableIds = remaining.mapNotNull { (it as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull }
+                if (selected != null && selected !in availableIds) {
+                    root[selectionField] = availableIds.firstOrNull()?.let(::JsonPrimitive) ?: JsonNull
+                    Log.w(TAG, "settings.$selectionField 指向已过滤的提供商，已回退到可用项")
+                }
                 changed = true
             }
 

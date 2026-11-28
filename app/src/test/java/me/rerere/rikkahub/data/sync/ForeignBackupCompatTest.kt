@@ -8,6 +8,7 @@ import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.DEFAULT_SYSTEM_TTS_ID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,6 +42,24 @@ class ForeignBackupCompatTest {
         assertEquals(1, settings.ttsProviders.size)
         assertEquals(1, settings.asrProviders.size)
         assertTrue(sanitized.contains("$FORK_TTS_ID"))
+    }
+
+    @Test
+    fun `falls back when selected speech providers were removed`() {
+        val settingsJson = """
+            {
+              "ttsProviders": [{"type": "unknown_tts", "id": "$UPSTREAM_TTS_ID", "name": "Unsupported"}],
+              "selectedTTSProviderId": "$UPSTREAM_TTS_ID",
+              "asrProviders": [{"type": "unknown_asr", "id": "$UPSTREAM_ASR_ID", "name": "Unsupported"}],
+              "selectedASRProviderId": "$UPSTREAM_ASR_ID"
+            }
+        """.trimIndent()
+
+        val settings = json.decodeFromString<Settings>(ForeignBackupCompat.sanitizeSettingsJson(settingsJson, json))
+        assertEquals(DEFAULT_SYSTEM_TTS_ID, settings.selectedTTSProviderId)
+        assertEquals(DEFAULT_SYSTEM_TTS_ID, settings.ttsProviders.single().id)
+        assertEquals(null, settings.selectedASRProviderId)
+        assertTrue(settings.asrProviders.isEmpty())
     }
 
     @Test

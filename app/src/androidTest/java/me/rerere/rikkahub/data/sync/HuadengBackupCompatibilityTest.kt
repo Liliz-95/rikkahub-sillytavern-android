@@ -8,6 +8,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonPrimitive
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
@@ -16,6 +17,7 @@ import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.AppDatabaseFactory
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Lorebook
+import me.rerere.rikkahub.data.model.PromptInjection
 import me.rerere.rikkahub.plugin.data.PluginDataStore
 import me.rerere.rikkahub.plugin.repository.PluginRepository
 import me.rerere.rikkahub.utils.JsonInstant
@@ -42,7 +44,14 @@ class HuadengBackupCompatibilityTest {
         val backupManager = koin.get<BackupManager>()
         val original = settingsStore.awaitLoaded()
         val assistant = Assistant(name = "Synthetic Huadeng card")
-        val lorebook = Lorebook(name = "Synthetic world book", description = "migration fixture")
+        val lorebook = Lorebook(
+            name = "Synthetic world book",
+            description = "migration fixture",
+            entries = listOf(PromptInjection.RegexInjection(
+                name = "Synthetic entry", content = "synthetic lore", keywords = listOf("fixture")
+            )),
+        )
+        val provider = ProviderSetting.OpenAI(name = "Synthetic provider", apiKey = "synthetic-test-key")
         val tts = TTSProviderSetting.ElevenLabs(apiKey = "synthetic-test-key")
         val conversationId = UUID.randomUUID().toString()
         val nodeId = UUID.randomUUID().toString()
@@ -50,7 +59,7 @@ class HuadengBackupCompatibilityTest {
         val attachment = File(context.filesDir, "upload/synthetic-migration.txt")
         val restoreRoot = File(context.noBackupFilesDir, "backup-restore")
         val healthPrefs = context.getSharedPreferences("tumin_health_cycle", Context.MODE_PRIVATE)
-        val pluginRepository = PluginRepository(context)
+        val pluginRepository = koin.get<PluginRepository>()
         val pluginData = PluginDataStore(context, "synthetic-plugin")
         var archive: File? = null
         try {
@@ -59,6 +68,7 @@ class HuadengBackupCompatibilityTest {
                 it.copy(
                     assistants = it.assistants + assistant,
                     lorebooks = it.lorebooks + lorebook,
+                    providers = it.providers + provider,
                     ttsProviders = it.ttsProviders + tts,
                     selectedTTSProviderId = tts.id,
                     mcpServers = it.mcpServers + McpServerConfig.StreamableHTTPServer(
@@ -83,7 +93,10 @@ class HuadengBackupCompatibilityTest {
             )
             attachment.parentFile?.mkdirs()
             attachment.writeText("synthetic attachment")
-            healthPrefs.edit().putString("periods", "[{\"start\":\"2026-01-01\"}]").commit()
+            healthPrefs.edit()
+                .putString("periods", "[{\"start\":\"2026-01-01\"}]")
+                .putString("daily_logs", "[{\"date\":\"2026-01-02\",\"note\":\"synthetic\"}]")
+                .commit()
             pluginRepository.savePluginConfig("synthetic-plugin", mapOf("mode" to JsonPrimitive("test")))
             pluginData.setData("private", "synthetic plugin state")
 
@@ -104,8 +117,10 @@ class HuadengBackupCompatibilityTest {
                 File(pending, "settings.json").readText()
             )
             assertTrue(stagedSettings.assistants.any { it.id == assistant.id })
-            assertTrue(stagedSettings.lorebooks.any { it.id == lorebook.id })
-            assertTrue(stagedSettings.providers.isNotEmpty())
+            assertTrue(stagedSettings.lorebooks.any {
+                it.id == lorebook.id && it.entries.any { entry -> entry.content == "synthetic lore" }
+            })
+            assertTrue(stagedSettings.providers.any { it.id == provider.id })
             assertTrue(stagedSettings.ttsProviders.any { it.id == tts.id })
             assertEquals(tts.id, stagedSettings.selectedTTSProviderId)
             assertTrue(stagedSettings.mcpServers.any { it is McpServerConfig.StreamableHTTPServer })
