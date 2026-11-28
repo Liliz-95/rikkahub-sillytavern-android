@@ -194,4 +194,21 @@ class LifeMediaPersistenceTest {
             assertEquals(1,media.photos().size)
         } finally { db.close() }
     }
+
+    @Test fun explicitResetDoesNotRestoreClearedQueryFromLateCallback() = runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,LifeDatabase::class.java).build()
+        try {
+            val repo=LifeRepository(db);repo.change("role") { state() };val media=LifeMediaRepository(db)
+            val now=System.currentTimeMillis()
+            val request=media.reserve(LifeWebRecord("late","role",0,"public museum","WEB",null,now,"2026-11-29"),config,"native",now)!!
+            repo.resetSimulation("role")
+            assertEquals("",media.web().single().query)
+            assertFalse(media.finishWeb(request.copy(status="COMPLETED",results=listOf(LifeWebSource("ignored","https://example.com","ignored")))))
+            val after=media.web().single()
+            assertEquals("",after.query)
+            assertTrue(after.results.isEmpty() && after.images.isEmpty())
+            assertEquals(1,after.reservedCredits)
+            assertNull(after.actualCredits)
+        } finally { db.close() }
+    }
 }

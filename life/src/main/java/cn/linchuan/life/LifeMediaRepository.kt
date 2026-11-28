@@ -151,7 +151,9 @@ class LifeMediaRepository(private val db: LifeDatabase) {
         val s=life(record.roleId) ?: return@withTransaction false
         if(old.status!="FETCHING" || old.epoch!=record.epoch) return@withTransaction false
         val valid=(s.enabled || record.kind.startsWith("TEST")) && s.epoch==record.epoch && s.configuration.media.enabled
-        put(if(valid)record.copy(finishedAt=System.currentTimeMillis()) else record.copy(status="FAILED",errorCode="STALE_CALLBACK",results=emptyList(),images=emptyList()))
+        put(if(valid)record.copy(finishedAt=System.currentTimeMillis()) else old.copy(status="FAILED",errorCode="STALE_CALLBACK",
+            actualCredits=record.actualCredits ?: old.actualCredits, requestId=record.requestId ?: old.requestId,
+            finishedAt=System.currentTimeMillis(),results=emptyList(),images=emptyList()))
         valid
     }
     suspend fun cancelPending(id: String,reason: String) = db.withTransaction {
