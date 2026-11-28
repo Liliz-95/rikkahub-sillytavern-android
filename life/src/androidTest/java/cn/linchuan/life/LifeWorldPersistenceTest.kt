@@ -27,7 +27,7 @@ class LifeWorldPersistenceTest {
             val entity = item.jsonObject
             val table = entity.getValue("tableName").jsonPrimitive.content
             old.execSQL(entity.getValue("createSql").jsonPrimitive.content.replace("\${TABLE_NAME}", table))
-            entity.getValue("indices").jsonArray.forEach { index ->
+            entity["indices"]?.jsonArray.orEmpty().forEach { index ->
                 old.execSQL(index.jsonObject.getValue("createSql").jsonPrimitive.content.replace("\${TABLE_NAME}", table))
             }
         }

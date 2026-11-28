@@ -10,4 +10,6 @@ tools/verify_life_instrumentation.py已对现存零测试报告验证会拒绝�
 
 281353738的46175560968已真实执行并通过LifePersistenceTest四项（v1→v5迁移、持久化重开、逻辑备份及Worker幂等）；原始XML包含具体方法名。但多类逗号过滤只报告首类，剩余16项缺失，逐方法门控按预期使CI失败。改为每次指定一个类、保存各组原始报告并合并核对全部20项，不修复上游AGP。后续只补设备测试，可复用同源码已通过的91项单测及应用编译；devices_only禁止构建阶段APK。
 
+c96d0fd73的46176771500逐类真实执行20项，19项通过，1项测试夹具失败：Room导出schema省略无索引表的indices字段，夹具读取用getValue误当必填，尚未进入4→5迁移。已改为缺失时空列表；冻结4.json保持原字节，不改数据库迁移逻辑。下一批与HTTP拒绝不进入网络重试的兼容修正合并验证，成功前不标整个设备验收通过。
+
 Runner配置和类过滤依据：[Android instrumented tests](https://developer.android.com/training/testing/instrumented-tests)、[AndroidJUnitRunner参数](https://developer.android.com/reference/androidx/test/runner/AndroidJUnitRunner)。
