@@ -67,9 +67,9 @@ class LifeWorldPersistenceTest {
         try {
             val world = LifeWorldRepository(db)
             val repo = LifeRepository(db)
-            world.initializeLinchuan("r", 0)
-            val state = repo.change("r") { EventEngine.setEnabled(it, true) }
             val now = System.currentTimeMillis()
+            world.initializeLinchuan("r", now)
+            val state = repo.change("r") { EventEngine.setEnabled(it, true) }
             val run = LifeRun("main", "r", "day", "MAIN_ACTION", state.epoch, state.configVersion, 1000)
             assertTrue(repo.reserve(run, 5, 10000))
             val event = LifeEvent("book-event", "r", "阅读", now + 1000, now + 2000,

@@ -10,7 +10,8 @@ data class LifeWorldCommand(val action: String, val localId: String = "", val ta
     val detail: String = "")
 
 @Serializable
-data class LifeDeliveryPlan(val orderId: String, val dispatchAt: Long, val arrivalAt: Long)
+data class LifeDeliveryPlan(val orderId: String, val dispatchAt: Long, val arrivalAt: Long,
+    val shipmentId: String? = null, val lineQuantities: Map<Int, Int> = emptyMap(), val delay: Boolean = false)
 
 object LifeWorldCommands {
     fun resolve(runId: String, id: String) = "$runId:world:$id"
@@ -26,6 +27,8 @@ object LifeWorldCommands {
             when (command.action) {
                 "TRANSFER" -> next = next.copy(economy = LifeEconomyEngine.transfer(next.economy, operationId,
                     command.fromAccount, command.toAccount, command.amountCents, runId, now))
+                "INVEST" -> next = LifeFinance.invest(next, operationId, command.fromAccount, command.toAccount, command.amountCents, runId, now)
+                "REALIZE" -> next = LifeFinance.realize(next, operationId, command.fromAccount, command.toAccount, command.amountCents, runId, now)
                 "PURCHASE" -> {
                     require(command.lines.isNotEmpty())
                     // Model-generated prices are simulated estimates, never verified web quotations.
@@ -38,7 +41,11 @@ object LifeWorldCommands {
                     val id = target(next.economy.orders.map { it.id })
                     next = next.copy(economy = LifeEconomyEngine.refund(LifeEconomyEngine.cancel(next.economy, id), id, now))
                 }
-                "REQUEST_RETURN" -> next = next.copy(economy = LifeEconomyEngine.requestReturn(next.economy, target(next.economy.orders.map { it.id })))
+                "REQUEST_RETURN" -> {
+                    val id = target(next.economy.orders.map { it.id })
+                    val returned = LifeEconomyEngine.requestReturn(next.economy, id)
+                    next = next.copy(economy = returned.copy(orders = returned.orders.map { if(it.id == id && it.status == LifeOrderStatus.RETURN_REQUESTED && it.returnAt == null) it.copy(returnAt = now + 2 * 86400000L) else it }))
+                }
                 "CREATE_TRACK" -> {
                     require(next.tracks.none { it.id == operationId })
                     val kind = LifeTrackKind.valueOf(command.kind)
@@ -80,9 +87,19 @@ object LifeWorldCommands {
                     require(next.ideas.none { it.id == operationId })
                     next = next.copy(ideas = next.ideas + LifeIdea(operationId, command.kind, command.name, command.detail, now))
                 }
-                "CONTACT_NOTE" -> {
+                "CREATE_CONTACT" -> {
+                    require(next.contacts.none { it.id == operationId || it.name.trim().equals(command.name.trim(), true) })
+                    next = next.copy(contacts = next.contacts + LifeContact(operationId, command.name, command.kind, command.detail.take(300)))
+                }
+                "RESOLVE_IDEA" -> {
+                    require(command.kind in setOf("FULFILLED", "ARCHIVED"))
+                    val id = target(next.ideas.map { it.id })
+                    require(next.ideas.any { it.id == id })
+                    next = next.copy(ideas = next.ideas.map { if (it.id == id) it.copy(status = command.kind) else it })
+                }
+                "CONTACT_NOTE", "CONTACT_PREFERENCE" -> {
                     val contact = next.contacts.first { it.id == command.targetId }
-                    next = next.copy(contacts = next.contacts.map { if (it.id == contact.id) it.copy(history = command.detail, version = it.version + 1) else it })
+                    next = next.copy(contacts = next.contacts.map { if (it.id == contact.id) if (command.action == "CONTACT_PREFERENCE") it.copy(contactPreference = command.detail.take(300), version = it.version + 1) else it.copy(history = command.detail, version = it.version + 1) else it })
                 }
                 else -> error("LIFE_WORLD_COMMAND_UNSUPPORTED")
             }
@@ -91,12 +108,10 @@ object LifeWorldCommands {
     }
 
     fun deliveries(world: LifeWorldSave, plans: List<LifeDeliveryPlan>, now: Long): LifeWorldSave {
-        require(plans.size <= 30 && plans.map { it.orderId }.distinct().size == plans.size)
+        require(plans.size <= 30 && plans.map { it.orderId + ":" + it.shipmentId.orEmpty() }.distinct().size == plans.size)
         var economy = world.economy
         plans.forEach { plan ->
-            val order = economy.orders.first { it.id == plan.orderId }
-            require(order.online && order.status == LifeOrderStatus.PAID && plan.dispatchAt >= now && plan.arrivalAt <= now + 32L * 86400000)
-            economy = LifeEconomyEngine.planDelivery(economy, plan.orderId, plan.dispatchAt, plan.arrivalAt)
+            economy = LifeLogistics.plan(economy, plan, now)
         }
         return world.copy(economy = economy)
     }

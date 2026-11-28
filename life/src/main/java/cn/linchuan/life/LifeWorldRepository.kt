@@ -27,16 +27,20 @@ data class LifeWorldSave(val meta: LifeWorldMeta, val economy: LifeEconomy,
 data class LifeWorldOverview(val roleId: String, val initializedAt: Long?, val configuration: LifeWorldConfiguration,
     val accounts: List<LifeAccount>, val recentLedger: List<LifeLedgerEntry>, val orders: List<LifeOrder>,
     val stock: List<LifeStock>, val tracks: List<LifeActivityTrack>, val projects: List<LifeProject>,
-    val offers: List<VisibleFollowUp>, val contacts: List<LifeContact>, val ideas: List<LifeIdea>)
+    val offers: List<VisibleFollowUp>, val contacts: List<LifeContact>, val ideas: List<LifeIdea>, val fundNavBps: Long)
 
 data class LifeProjectPlanningStage(val stageId: String, val trackId: String)
 data class LifeWorldPlanningView(val configuration: LifeWorldConfiguration, val context: String,
-    val projectStages: Map<String, LifeProjectPlanningStage>, val completionTrackIds: Set<String>)
+    val projectStages: Map<String, LifeProjectPlanningStage>, val completionTrackIds: Set<String>, val nativeWork: Boolean, val followUps: Map<String, VisibleFollowUp>)
 
 /** All economic/progress writes share the SAME database transaction as life events and run completion. */
 class LifeWorldRepository(private val db: LifeDatabase) {
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
     private val dao get() = db.worldDao()
+
+    suspend fun nativePlan(life: LifeState, now: Long, seed: Long, week: Boolean): NativeLifePlan = db.withTransaction {
+        LifeWorkPlanner.prepare(life, read(life.roleId), now, seed, week)
+    }
 
     suspend fun planning(role: String, mode: LifeMode, now: Long): LifeWorldPlanningView = db.withTransaction {
         require(mode in setOf(LifeMode.MAIN_ACTION, LifeMode.FAST_DAY, LifeMode.FAST_WEEK, LifeMode.FAST_MONTH))
@@ -46,7 +50,7 @@ class LifeWorldRepository(private val db: LifeDatabase) {
             append("模拟世界：钱包初始化=${world.meta.initializedAt != null}；金额单位为分；模型不得设置余额或进度；未配置税率时为税前模拟值。\n")
             world.economy.accounts.forEach { append("账户 ${it.id} ${it.name} ${it.kind} 余额=${it.balanceCents}\n") }
             world.economy.orders.sortedByDescending { it.purchasedAt }.take(8).forEach {
-                append("订单 ${it.id} 状态=${it.status} online=${it.online} 总价=${it.totalCents} 发货=${it.dispatchAt} 到货=${it.arrivalAt}\n")
+                append("订单 ${it.id} 状态=${it.status} online=${it.online} 总价=${it.totalCents} 发货=${it.dispatchAt} 到货=${it.arrivalAt} 拆单=${it.shipments} 说明=${it.logisticsNote}\n")
             }
             world.economy.stock.filter { it.quantity > 0 }.take(30).forEach { append("库存 sku=${it.sku} ${it.name} ${it.quantity}${it.unit} food=${it.food}\n") }
             world.tracks.filter { it.status != LifeTrackStatus.ABANDONED }.takeLast(12).forEach {
@@ -59,8 +63,11 @@ class LifeWorldRepository(private val db: LifeDatabase) {
             life.events.filter { it.projectId != null && it.endsAt > now && it.status in setOf(EventStatus.PLANNED, EventStatus.RUNNING) }
                 .take(20).forEach { append("既有项目安排 ${it.id} projectId=${it.projectId}\n") }
             world.contacts.take(10).forEach { append("虚拟关系 ${it.id} ${it.name} ${it.relationship} ${it.history.take(200)}\n") }
+            if (mode == LifeMode.FAST_DAY) world.offers.filter { it.status == FollowUpStatus.OPEN && it.counterPending }.take(5).forEach {
+                append("待模拟第三方确认的反提案 id="+it.id+" version="+it.version+" 时间="+it.counterStart+"-"+it.counterEnd+" 摘要="+it.summary+"\n")
+            }
             if (mode == LifeMode.MAIN_ACTION) {
-                LifeFollowUpEngine.visible(life, world.offers, now).forEach { append("可选后续 ${it.id} v=${it.version} ${it.summary} 截止=${it.expiresAt} 需用户确认=${it.requiresUserAgreement}\n") }
+                LifeFollowUpEngine.visible(life, world.offers, now).forEach { append("可选后续 ${it.id} v=${it.version} ${it.summary} 截止=${it.expiresAt} 需用户确认=${it.requiresUserAgreement} 已明确确认=${it.userAgreed} 待第三方确认=${it.counterPending} 模拟费用=${it.feeCents}\n") }
                 world.ideas.filter { it.status == "OPEN" }.takeLast(5).forEach { append("${it.kind} ${it.id} ${it.title} ${it.detail.take(100)}\n") }
                 world.bindings.filter { !it.settlement?.foodShortages.isNullOrEmpty() }.takeLast(5).forEach { append("菜单待调整 ${it.eventId} 缺少=${it.settlement!!.foodShortages}\n") }
             }
@@ -68,7 +75,7 @@ class LifeWorldRepository(private val db: LifeDatabase) {
         LifeWorldPlanningView(world.meta.configuration, context, world.projects.associate { project ->
             val stage = project.stages[project.currentStage]
             project.id to LifeProjectPlanningStage(stage.id, stage.track.id)
-        }, world.tracks.filter { it.unit == LifeProgressUnit.COMPLETION }.map { it.id }.toSet())
+        }, world.tracks.filter { it.unit == LifeProgressUnit.COMPLETION }.map { it.id }.toSet(), world.meta.linchuanPreset, LifeFollowUpEngine.visible(life, world.offers, now).associateBy { it.id })
     }
 
     fun overview(role: String): Flow<LifeWorldOverview> = dao.observe(role).map {
@@ -78,7 +85,7 @@ class LifeWorldRepository(private val db: LifeDatabase) {
             LifeWorldOverview(role, world.meta.initializedAt, world.meta.configuration, world.economy.accounts,
                 world.economy.ledger.takeLast(100).reversed(), world.economy.orders.sortedByDescending { it.purchasedAt }.take(100),
                 world.economy.stock.filter { it.quantity > 0 }, world.tracks, world.projects,
-                LifeFollowUpEngine.visible(life, world.offers, System.currentTimeMillis()), world.contacts, world.ideas)
+                LifeFollowUpEngine.visible(life, world.offers, System.currentTimeMillis()), world.contacts, world.ideas, world.meta.fundNavBps)
         }
     }
 
@@ -152,7 +159,7 @@ class LifeWorldRepository(private val db: LifeDatabase) {
     suspend fun initializeLinchuan(role: String, now: Long): LifeWorldSave = db.withTransaction {
         val world = change(role) { old ->
             if (old.meta.initializedAt != null) old else {
-                val economy = LifeEconomyEngine.initialize(old.economy, now)
+                val economy = LifeEconomyEngine.initialize(old.economy, now, old.meta.configuration.openingAccountCents)
                 val contacts = if (old.contacts.isNotEmpty()) old.contacts else listOf(
                     LifeContact("lu_chengan", "陆承安", "律师", "虚拟大学挚友"),
                     LifeContact("zhou_xubai", "周叙白", "基金合伙人", "虚拟工作伙伴"),
@@ -167,12 +174,35 @@ class LifeWorldRepository(private val db: LifeDatabase) {
     }
 
     suspend fun configure(role: String, configuration: LifeWorldConfiguration): LifeWorldSave = db.withTransaction {
-        val world = change(role) { old ->
-            if (old.meta.configuration == configuration) old else old.copy(meta = old.meta.copy(configuration = configuration, version = old.meta.version + 1))
+        val repository = LifeRepository(db)
+        val changedAt = System.currentTimeMillis()
+        val old = read(role)
+        if (old.meta.configuration != configuration) {
+            val life = repository.change(role) { it }
+            val settled = LifeWorldEngine.advance(life, old, changedAt)
+            if (settled.world != old) write(old, settled.world)
+            if (settled.life != life) repository.change(role) { settled.life }
+        }
+        val world = change(role) { current ->
+            if(current.meta.configuration == configuration) current else {
+                val resetCarry = current.meta.configuration.fundAumCents != configuration.fundAumCents ||
+                    current.meta.configuration.carryRateBps != configuration.carryRateBps || current.meta.configuration.carryShareBps != configuration.carryShareBps
+                val changedSupplies = configuration.supplies.filter { rule -> current.meta.configuration.supplies.find { it.id == rule.id } != rule }.map { it.id }
+                current.copy(meta = current.meta.copy(configuration = configuration, version = current.meta.version + 1,
+                    supplyStarts = current.meta.supplyStarts + changedSupplies.associateWith { changedAt },
+                    supplyPeriods = current.meta.supplyPeriods + changedSupplies.associateWith { 0L },
+                    fundHighWaterNavBps = if(resetCarry) current.meta.fundNavBps else current.meta.fundHighWaterNavBps))
+            }
         }
         if (dao.world(role) == null) write(LifeWorldSave.empty(role), world)
-        LifeRepository(db).change(role) { LifeTaskClock.configure(it, it.configuration.copy(worldVersion = world.meta.version)) }
+        repository.change(role) { LifeTaskClock.configure(it, it.configuration.copy(worldVersion = world.meta.version)) }
         world
+    }
+
+    suspend fun agreeToFollowUp(role: String,id: String,version: Long,now: Long) = change(role) { world ->
+        val offer=world.offers.first { it.id==id && it.roleId==role }
+        require(offer.status==FollowUpStatus.OPEN && offer.version==version && offer.expiresAt>now)
+        world.copy(offers=world.offers.map { if(it.id==id) it.copy(userAgreedAt=now,version=it.version+1) else it })
     }
 
     internal suspend fun exportAll(): List<LifeWorldSave> = dao.worlds().map { read(it.roleId) }

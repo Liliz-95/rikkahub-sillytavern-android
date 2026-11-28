@@ -87,7 +87,7 @@ object LifeWorkTemplates {
         LifeWorkTemplate("W01", "策略研究与算法设计", 22, 60, 120, setOf("RESEARCH", "DESIGN")),
         LifeWorkTemplate("W02", "模型回测与参数优化", 15, 60, 120, setOf("BACKTEST")),
         LifeWorkTemplate("W03", "市场分析与交易监控", 13, 30, 90),
-        LifeWorkTemplate("W04", "技术架构与系统研发", 12, 60, 120, setOf("IMPLEMENTATION", "DESIGN", "TEST")),
+        LifeWorkTemplate("W04", "技术架构与系统研发", 12, 60, 120, setOf("REQUIREMENTS", "IMPLEMENTATION", "DESIGN", "TEST", "ACCEPTANCE")),
         LifeWorkTemplate("W05", "团队会议与技术指导", 10, 30, 60),
         LifeWorkTemplate("W06", "风险评估与组合审查", 8, 30, 90, setOf("RISK", "PAPER", "REVIEW")),
         LifeWorkTemplate("W07", "阅读研报与技术资料", 7, 30, 90),

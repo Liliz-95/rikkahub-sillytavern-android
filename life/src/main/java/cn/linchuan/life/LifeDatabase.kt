@@ -49,6 +49,11 @@ data class LifeRun(
 
 @Dao
 interface LifeDao {
+    @Query("DELETE FROM life_voice WHERE roleId=:role") suspend fun clearRoleVoices(role: String)
+    @Query("DELETE FROM life_voice_reference WHERE roleId=:role") suspend fun clearRoleVoiceReferences(role: String)
+    @Query("DELETE FROM life_run WHERE roleId=:role AND day!=:day") suspend fun clearPastRuns(role: String,day: String)
+    @Query("UPDATE life_run SET privateInput='' WHERE roleId=:role") suspend fun clearRunInputs(role: String)
+
     @Query("SELECT * FROM life_state") fun observe(): Flow<List<StoredLifeState>>
     @Query("SELECT * FROM life_state") suspend fun states(): List<StoredLifeState>
     @Query("SELECT * FROM life_state WHERE roleId=:roleId") suspend fun state(roleId: String): StoredLifeState?
@@ -98,7 +103,9 @@ data class LifeModelResult(val events: List<LifeEvent> = emptyList(), val monthl
     val jointItems: List<JointItem> = emptyList(), val jointResults: List<JointClassification> = emptyList(),
     val jointThroughSequence: Long? = null, val voiceText: String? = null,
     val worldCommands: List<LifeWorldCommand> = emptyList(), val worldBindings: List<LifeEventBinding> = emptyList(),
-    val deliveries: List<LifeDeliveryPlan> = emptyList())
+    val deliveries: List<LifeDeliveryPlan> = emptyList(),
+    val followUpProposals: List<LifeFollowUpProposal> = emptyList(), val followUpDecisions: List<LifeFollowUpDecision> = emptyList(),
+    val followUpResponses: List<LifeFollowUpResponse> = emptyList())
 
 @Serializable
 private data class LifeArchive(val version: Int = 3, val states: List<LifeState>, val runs: List<LifeRun>,
@@ -249,6 +256,24 @@ class LifeRepository(private val db: LifeDatabase) {
         }
         LifeWorldRepository(db).importAll(archive.worlds, roles)
     }
+    /** Explicit user reset only. Current-day uncertain billing remains, and callbacks lose their epoch. */
+    suspend fun resetSimulation(role: String): List<LifeVoice> = db.withTransaction {
+        val state=read(role)
+        val voices=db.dao().allVoice().filter { it.roleId==role }
+        val oldWorld=LifeWorldRepository(db).read(role)
+        val today=java.time.Instant.now().atZone(java.time.ZoneId.of(state.configuration.zoneId)).toLocalDate().toString()
+        db.worldDao().clearRole(role)
+        db.dao().clearRoleVoices(role)
+        db.dao().clearRoleVoiceReferences(role)
+        db.dao().clearPastRuns(role,today)
+        db.dao().clearRunInputs(role)
+        val nextMeta=LifeWorldMeta(role,version=oldWorld.meta.version+1,configuration=oldWorld.meta.configuration)
+        LifeWorldRepository(db).write(LifeWorldSave.empty(role),LifeWorldSave.empty(role).copy(meta=nextMeta))
+        write(EventEngine.clear(state).copy(configVersion=state.configVersion+1,
+            configuration=state.configuration.copy(worldVersion=nextMeta.version),
+            joint=state.joint.copy(items=emptyList(),candidates=emptyList(),cursor=state.joint.sequence,pendingSince=null)))
+        voices
+    }
     suspend fun markVoiceRead(id: String, read: Boolean) = db.withTransaction {
         db.dao().voice(id)?.let { db.dao().updateVoice(it.copy(read = read)) }
     }
@@ -321,7 +346,8 @@ class LifeRepository(private val db: LifeDatabase) {
         jointItems: List<JointItem> = emptyList(), jointResults: List<JointClassification> = emptyList(),
         jointThroughSequence: Long? = null, voiceText: String? = null,
         worldCommands: List<LifeWorldCommand> = emptyList(), worldBindings: List<LifeEventBinding> = emptyList(),
-        deliveries: List<LifeDeliveryPlan> = emptyList()): Boolean = db.withTransaction {
+        deliveries: List<LifeDeliveryPlan> = emptyList(), followUpProposals: List<LifeFollowUpProposal> = emptyList(),
+        followUpDecisions: List<LifeFollowUpDecision> = emptyList(), followUpResponses: List<LifeFollowUpResponse> = emptyList()): Boolean = db.withTransaction {
         require(actualTokens >= 0)
         val run = db.dao().run(runId) ?: return@withTransaction false
         if (run.status !in setOf("RESERVED", "RUNNING", "RECEIVED")) return@withTransaction false
@@ -329,7 +355,7 @@ class LifeRepository(private val db: LifeDatabase) {
         val valid = state.enabled && state.epoch == run.epoch && state.configVersion == run.configVersion
         if (run.purpose == "DIAGNOSTIC") require(events.isEmpty() && monthlySummary == null && opportunities.isEmpty() &&
             evaluation == null && jointItems.isEmpty() && jointResults.isEmpty() && jointThroughSequence == null && voiceText == null &&
-            worldCommands.isEmpty() && worldBindings.isEmpty() && deliveries.isEmpty())
+            worldCommands.isEmpty() && worldBindings.isEmpty() && deliveries.isEmpty() && followUpProposals.isEmpty() && followUpDecisions.isEmpty() && followUpResponses.isEmpty())
         if (valid && run.purpose != "DIAGNOSTIC") {
             if (voiceText != null) {
                 require(run.mode == "MAIN_ACTION" && voiceText.length in 1..2000)
@@ -378,13 +404,16 @@ class LifeRepository(private val db: LifeDatabase) {
                 require(run.mode == "FAST_MONTH" && monthlySummary.length in 1..2000 && events.isEmpty())
                 state = state.copy(monthlySummary = monthlySummary)
             }
-            events.forEach { event ->
+            val followAcceptIds = followUpDecisions.filter { it.action == "ACCEPT" }.map { it.offerId + ":accepted" }.toSet()
+            events.filter { it.id !in followAcceptIds }.forEach { event ->
                 if (event.sharedBackground && state.events.none { it.id == event.id })
                     require(run.mode == "MAIN_ACTION" && state.configuration.sharedBackgroundEnabled &&
                         state.configuration.sharedBackgroundCoLocated && event.outcome == null)
                 state = EventEngine.acceptPlannedEvent(state, run.epoch, run.configVersion, event)
             }
-            if (worldCommands.isNotEmpty() || worldBindings.isNotEmpty() || deliveries.isNotEmpty()) {
+            if (worldCommands.isNotEmpty() || worldBindings.isNotEmpty() || deliveries.isNotEmpty() || followUpProposals.isNotEmpty() || followUpDecisions.isNotEmpty() || followUpResponses.isNotEmpty()) {
+                require(followUpProposals.isEmpty() && followUpResponses.isEmpty() || run.mode == "FAST_DAY")
+                require(followUpDecisions.isEmpty() || run.mode == "MAIN_ACTION")
                 require(worldCommands.isEmpty() || run.mode == "MAIN_ACTION")
                 require(deliveries.isEmpty() || run.mode == "FAST_DAY")
                 require(worldBindings.isEmpty() || run.mode in setOf("MAIN_ACTION", "FAST_DAY"))
@@ -393,13 +422,15 @@ class LifeRepository(private val db: LifeDatabase) {
                 val now = System.currentTimeMillis()
                 var world = LifeWorldCommands.apply(oldWorld, worldCommands, run.id, now)
                 world = LifeWorldCommands.deliveries(world, deliveries, now)
-                world = LifeWorldEngine.bind(state, world, worldBindings)
+                val followed = LifeFollowUpTransactions.apply(state, world, run.id, events, followUpProposals, followUpDecisions, followUpResponses, now)
+                state = followed.life
+                world = LifeWorldEngine.bind(state, followed.world, worldBindings)
                 if (world != oldWorld) worldRepository.write(oldWorld, world)
                 state = state.copy(nextWorldBoundary = LifeWorldEngine.nextBoundary(world, now))
             }
             write(state)
         }
-        val knownUsage = if (run.status == "RECEIVED") run.actualTokens else actualTokens
+        val knownUsage = if (run.status == "RECEIVED" || !valid) run.actualTokens else actualTokens
         db.dao().update(run.copy(actualTokens = knownUsage, finishedAt = System.currentTimeMillis(), status = if (valid) "COMPLETED" else "STALE"))
         valid
     }

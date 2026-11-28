@@ -33,7 +33,7 @@ import kotlin.uuid.Uuid
 
 private val sections = linkedMapOf("home" to "模拟生活", "timeline" to "日程与位置", "wallet" to "钱包与流水",
     "orders" to "购物与物流", "food" to "食材", "culture" to "个人文化档案", "projects" to "工作项目",
-    "contacts" to "虚拟关系", "ideas" to "灵感与愿望", "mailbox" to "语音信箱")
+    "contacts" to "虚拟关系", "ideas" to "灵感与愿望", "offers" to "邀约与候选", "mailbox" to "语音信箱")
 private fun money(value: Long) = BigDecimal.valueOf(value, 2).toPlainString() + " 元（模拟）"
 private fun stamp(value: Long) = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(value))
 private fun status(value: String) = mapOf("WANTED" to "想开始", "ACTIVE" to "进行中", "FINISHED" to "已完成", "COMPLETED" to "已完成",
@@ -55,6 +55,7 @@ fun LifePhonePage(roleId: String? = null, section: String = "home") {
     val states by repository.overviews.collectAsStateWithLifecycle(initialValue = emptyList())
     val voices by repository.voice.collectAsStateWithLifecycle(initialValue = emptyList())
     val state = states.find { it.roleId == role }
+    var clear by remember { mutableStateOf(false) }
     var initialize by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var rules by remember { mutableStateOf<String?>(null) }
@@ -72,6 +73,8 @@ fun LifePhonePage(roleId: String? = null, section: String = "home") {
                     sections.filterKeys { it != "home" }.forEach { (key, title) ->
                         item(onClick = { nav.navigate(Screen.LifePhone(role, key)) }, headlineContent = { Text(title) })
                     }
+                    item(onClick = { clear = true }, headlineContent = { Text("清空此角色模拟档案") }, supportingContent = { Text("保留当日费用预留；真实聊天和其他角色保持不变。") })
+                    item(onClick = { nav.navigate(Screen.Backup) }, headlineContent = { Text("统一备份与导出") })
                     item(onClick = { settingsOpen = true }, headlineContent = { Text("生活连接与运行设置") })
                     item(onClick = { rules = world?.let { json.encodeToString(it.configuration) } }, headlineContent = { Text("高级模拟规则") }, supportingContent = { Text("模板、进度、经济及候选规则；新规则只影响后续事件。") })
                 } }
@@ -81,6 +84,7 @@ fun LifePhonePage(roleId: String? = null, section: String = "home") {
             }
             world?.let { data ->
                 if (section == "wallet") {
+                    item { Text("市场数据为本地虚拟估值，不连接实盘。基金 AUM 独立于个人资产。\nAUM：" + (data.configuration.fundAumCents?.let { money(it) } ?: "待配置") + " · 模拟基金净值 " + BigDecimal.valueOf(data.fundNavBps, 4).toPlainString()) }
                     if (data.initializedAt == null) item { Button(onClick = { initialize = true }) { Text("选择 FY2026 初始资产设定") } }
                     item { CardGroup(title = { Text("模拟账户 · ${if (data.configuration.effectiveTaxRateBps == null) "税前" else "按配置模拟税费"}") }) {
                         data.accounts.forEach { account -> item(headlineContent = { Text(account.name) }, supportingContent = { Text(money(account.balanceCents)) }) }
@@ -90,7 +94,7 @@ fun LifePhonePage(roleId: String? = null, section: String = "home") {
                     }
                 }
                 if (section == "orders") items(data.orders, key = { it.id }) { order ->
-                    CardGroup { item(headlineContent = { Text(order.lines.joinToString { "${it.name} × ${it.quantity}" }) }, supportingContent = { Text("${status(order.status.name)}\n${money(order.totalCents)}\n${if (order.online) "线上模拟订单" else "线下即时取得"} · ${stamp(order.purchasedAt)}\n${order.arrivalAt?.let { "预计到货 ${stamp(it)}" }.orEmpty()}\n价格为模拟成交价，不代表实时报价。") }) }
+                    CardGroup { item(headlineContent = { Text(order.lines.joinToString { "${it.name} × ${it.quantity}" }) }, supportingContent = { Text("${status(order.status.name)}\n${money(order.totalCents)}\n${if (order.online) "线上模拟订单" else "线下即时取得"} · ${stamp(order.purchasedAt)}\n${order.arrivalAt?.let { "预计到货 ${stamp(it)}" }.orEmpty()}\n${order.logisticsNote}\n分包：${order.shipments.joinToString { it.id + ":" + it.status }}\n价格为模拟成交价，不代表实时报价。") }) }
                 }
                 if (section == "food") items(data.stock.filter { it.food }, key = { it.id }) { stock ->
                     CardGroup { item(headlineContent = { Text(stock.name) }, supportingContent = { Text("${stock.quantity} ${stock.unit} · ${stamp(stock.receivedAt)}入库") }) }
@@ -110,6 +114,17 @@ fun LifePhonePage(roleId: String? = null, section: String = "home") {
                     CardGroup { item(headlineContent = { Text(idea.title) }, supportingContent = { Text("${stamp(idea.createdAt)}\n${idea.detail}") }) }
                 }
             }
+            if (section == "offers") items(world?.offers.orEmpty(), key = { it.id }) { offer ->
+                CardGroup {
+                    item(headlineContent = { Text(offer.summary) }, supportingContent = { Text("截止 " + stamp(offer.expiresAt) + if(offer.counterPending) " · 等待虚拟第三方确认反提案" else " · 由角色在既有行动窗口自主选择") })
+                    if(offer.requiresUserAgreement) formItem {
+                        Text(if(offer.userAgreed) "你已明确同意参与；仍由角色后续确认安排。" else "需要你参与，未同意前不形成双方承诺。")
+                        if(!offer.userAgreed) TextButton(onClick = { scope.launch {
+                            runCatching { worlds.agreeToFollowUp(role, offer.id, offer.version, System.currentTimeMillis()) }.onFailure { error = "候选已变化，请查看最新状态。" }
+                        } }) { Text("明确同意参与此邀约") }
+                    }
+                }
+            }
             if (section == "mailbox") {
                 val mailbox = voices.filter { it.roleId == role }
                 if (mailbox.isEmpty()) item { Text("暂无模拟语音。主模型只在既有行动窗口中自主决定是否留言。") }
@@ -118,8 +133,23 @@ fun LifePhonePage(roleId: String? = null, section: String = "home") {
             error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
         }
     }
+    if (clear) AlertDialog(onDismissRequest={clear=false},title={Text("清空此角色模拟档案？")},
+        text={Text("请先通过统一备份保存。将删除此角色生活事件、虚拟账本、兴趣和信箱并暂停生活；聊天引用卡片仍保留。当日模型费用和未知预留继续计入预算，避免重复付费。")},
+        confirmButton={TextButton(onClick={clear=false;scope.launch {
+            runCatching {
+                val removed=repository.resetSimulation(role)
+                androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag("life:"+role)
+                val root=File(context.filesDir,"life-voice").canonicalFile
+                removed.forEach { voice ->
+                    val hash=java.security.MessageDigest.getInstance("SHA-256").digest(voice.id.toByteArray()).joinToString("") { "%02x".format(it) }
+                    listOfNotNull(voice.audioPath,File(root,hash+".audio").absolutePath,File(root,hash+".audio.partial").absolutePath).forEach { path ->
+                        val file=File(path).canonicalFile; if(file.parentFile==root) file.delete()
+                    }
+                }
+            }.onFailure { error="模拟档案清理未完成，请检查当前状态。" }
+        }}){Text("确认清空并暂停")}},dismissButton={TextButton(onClick={clear=false}){Text("取消")}})
     if (initialize) AlertDialog(onDismissRequest = { initialize = false }, title = { Text("采用 FY2026 虚拟资产设定？") },
-        text = { Text("期初合计19700万元、流动3680万元。只创建一次模拟期初，不补造历史收益、不操作真实资金；已有账本不会被覆盖。") },
+        text = { Text("默认期初合计19700万元、流动3680万元；采用高级规则中已配置的账户金额。只创建一次模拟期初，不补造历史收益、不操作真实资金；已有账本不会被覆盖。") },
         confirmButton = { TextButton(onClick = { initialize = false; scope.launch { runCatching { worlds.initializeLinchuan(role, System.currentTimeMillis()) }.onFailure { error = "初始化未完成，原账本保留。" } } }) { Text("采用此设定") } },
         dismissButton = { TextButton(onClick = { initialize = false }) { Text("取消") } })
     if (settingsOpen) LifeTimelineDialog(settings.assistants.map { it.id.toString() to it.name }, settings.providers.filter { it.enabled }.flatMap { p -> p.models.map { it.id.toString() to "${p.name} / ${it.displayName.ifBlank { it.modelId }}" } }) { settingsOpen = false }

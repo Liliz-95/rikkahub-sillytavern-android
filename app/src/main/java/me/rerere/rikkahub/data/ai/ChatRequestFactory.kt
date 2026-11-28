@@ -263,7 +263,6 @@ class ChatRequestFactory(
                 add(UIMessage.system(prompt = system).copy(isSynthetic = true))
             }
             val recent = messages.limitContext(assistant.contextMessageLimit).withContinuationHint()
-                .map { it.expandLifeVoiceQuote(turn.assistant.id.toString()) }
             val lastUser = recent.indexOfLast { it.role == MessageRole.USER }
             addAll(recent.mapIndexed { index, message ->
                 if (index == lastUser && (turn.lifeSnapshot.isNotBlank() || turn.lifeJointSnapshot.isNotBlank())) message.copy(
@@ -278,7 +277,7 @@ class ChatRequestFactory(
             settings = turn.settings,
             processingStatus = processingStatus,
             workspaceCwd = turn.workspaceCwd,
-        ).expandNotices()
+        ).map { it.expandLifeVoiceQuote(turn.assistant.id.toString()) }.expandNotices()
         val params = TextGenerationParams(
             model = turn.model,
             temperature = assistant.temperature,

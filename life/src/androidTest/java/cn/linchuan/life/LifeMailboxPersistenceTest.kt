@@ -12,6 +12,49 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class LifeMailboxPersistenceTest {
+    @Test fun explicitResetKeepsCurrentDayUnknownBillingAndOtherRoleWhileErasingPrivatePlans() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, LifeDatabase::class.java).build()
+        try {
+            val repo = LifeRepository(db)
+            repo.change("r") { it.copy(enabled = true) }
+            repo.change("other") { it.copy(monthlySummary = "其他角色保留") }
+            val day = java.time.LocalDate.now().toString()
+            val run = LifeRun("charged", "r", day, "FAST_DAY", 0, 0, 4600, privateInput = "PRIVATE_PLAN")
+            assertTrue(repo.reserve(run, 3, 10000))
+            repo.resetSimulation("r")
+            val after = db.dao().run("charged")!!
+            assertEquals(4600, after.reservedTokens)
+            assertNull(after.actualTokens)
+            assertEquals("", after.privateInput)
+            assertFalse(repo.states.first().first { it.roleId == "r" }.enabled)
+            assertEquals("其他角色保留", repo.states.first().first { it.roleId == "other" }.monthlySummary)
+            assertFalse(repo.complete(run.id, 0, emptyList()))
+            assertNull(db.dao().run("charged")!!.actualTokens)
+            assertEquals(4600, db.dao().run("charged")!!.reservedTokens)
+        } finally { db.close() }
+    }
+
+    @Test fun cachedWavePlaysAndPausesOfflineWithoutSpeechOrModelRequests() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File(context.cacheDir, "offline-life-voice-test.wav")
+        val samples = 8000
+        val bytes = java.nio.ByteBuffer.allocate(44 + samples * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        bytes.put("RIFF".toByteArray()).putInt(36 + samples * 2).put("WAVEfmt ".toByteArray()).putInt(16)
+        bytes.putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2).putShort(16)
+        bytes.put("data".toByteArray()).putInt(samples * 2)
+        file.writeBytes(bytes.array())
+        val player = android.media.MediaPlayer()
+        try {
+            player.setVolume(0f, 0f)
+            player.setDataSource(file.absolutePath)
+            player.prepare()
+            assertTrue(player.duration >= 900)
+            player.start()
+            player.pause()
+            assertFalse(player.isPlaying)
+        } finally { player.release(); file.delete() }
+    }
     @Test fun readStateCacheRemovalAndMultipleWindowReferencesRemainIndependent() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LifeDatabase::class.java).build()

@@ -30,7 +30,7 @@ object LifeRequests {
             LifeMode.FAST_JOINT -> emptyList()
             LifeMode.MAIN_REFLECT -> if (selectedEvidence.isNotBlank()) emptyList() else
                 all.filter { it.status == EventStatus.COMPLETED }.sortedByDescending { it.endsAt }.take(3)
-            LifeMode.FAST_DAY -> all.filter { it.endsAt >= now && it.startsAt < nextDayEnd }.sortedBy { it.startsAt }
+            LifeMode.FAST_DAY -> all.filter { it.endsAt >= now - 86400000L && it.startsAt < nextDayEnd }.sortedBy { it.startsAt }
             LifeMode.FAST_WEEK -> all.filter { it.endsAt >= now }.sortedBy { it.startsAt }.take(50)
             LifeMode.FAST_MONTH -> all.filter { it.status == EventStatus.COMPLETED && it.endsAt >= monthStart }
                 .sortedByDescending { it.endsAt }

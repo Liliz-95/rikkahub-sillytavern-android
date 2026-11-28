@@ -104,7 +104,7 @@ jobs:
         if: inputs.build_apk
         uses: actions/upload-artifact@v4
         with:
-          name: linchuan-official-m2-apk
+          name: linchuan-official-m3-apk
           if-no-files-found: error
           path: |
             app/build/outputs/apk/github/debug/*universal*.apk

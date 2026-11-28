@@ -31,16 +31,17 @@ private data class PlannedLifeActivity(val title: String, val startsAt: Long, va
     val category: String = "ACTIVITY", val kind: LifeActivityType = LifeActivityType.OTHER,
     val rigid: Boolean = false, val opportunityId: String? = null, val important: Boolean = false,
     val sharedBackground: Boolean = false, val trackId: String? = null, val projectId: String? = null,
-    val gateCheck: Boolean = false, val foodRequirements: Map<String, Int> = emptyMap())
+    val gateCheck: Boolean = false, val foodRequirements: Map<String, Int> = emptyMap(), val followUpId: String? = null)
 
 @Serializable
 private data class MainLifeOutput(val activities: List<PlannedLifeActivity> = emptyList(),
     val evaluation: ExperienceDecision? = null, val jointItems: List<JointItem> = emptyList(), val voiceText: String? = null,
-    val worldCommands: List<LifeWorldCommand> = emptyList())
+    val worldCommands: List<LifeWorldCommand> = emptyList(), val followUpDecisions: List<LifeFollowUpDecision> = emptyList())
 
 @Serializable
 private data class FastLifeOutput(val activities: List<PlannedLifeActivity> = emptyList(),
-    val deliveries: List<LifeDeliveryPlan> = emptyList())
+    val deliveries: List<LifeDeliveryPlan> = emptyList(), val followUpProposals: List<LifeFollowUpProposal> = emptyList(),
+    val followUpResponses: List<LifeFollowUpResponse> = emptyList())
 
 /** Finite scheduled model windows. This never runs a foreground chat or any real-world tool. */
 class LifeSimulationWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -75,8 +76,6 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
             if (if (fastMode(mode)) config.fastModelId.isBlank() else config.mainModelId.isBlank()) return Result.success()
             val world = if (mode in setOf(LifeMode.MAIN_ACTION, LifeMode.FAST_DAY, LifeMode.FAST_WEEK, LifeMode.FAST_MONTH))
                 LifeWorldRepository(LifeDatabase.get(applicationContext)).planning(roleId, mode, now) else null
-            val request = LifeRequests.build(mode, config.mainModelId, config.fastModelId, assistant.systemPrompt,
-                state, now, selectedEvidence = world?.context.orEmpty(), maxContextChars = config.maxContextChars, maxOutputTokens = config.maxOutputTokens)
             val contract = (if (mode == LifeMode.MAIN_REFLECT) "" else if (mode == LifeMode.FAST_MONTH) "\n只返回JSON对象{\"summary\":\"最多2000字的已发生事实摘要及可能环境机会\"}，机会不当作已发生，不作新决定、不写入活动或偏好。" else
                 "\n只返回 JSON 数组，每项为 title、startsAt、endsAt（UTC毫秒），可选 placeId、travelMode(walking/driving/transit)。placeId只可用提供的已验证地点ID，地点未知则为null。路线时间由程序核验，安排须留出通勤空档。最多16项，只能安排未来事件，不能覆盖已有承诺。可以返回空数组。不填写情绪或真实用户位置。不执行购物、设备操作或健康读取。"
                 ) + "\nkind使用WORK/MEETING/MEAL/SLEEP/EXERCISE/TRAVEL/LEISURE/SOCIAL/ERRAND/OTHER，程序仅以中性模板标题提前展示，模型title详情在事件结束前保密。" +
@@ -85,13 +84,21 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
             val retryOf = inputData.getString("retryOf")
             val prior = retryOf?.let { repository.retrySource(it, roleId, currentDay, state.epoch, state.configVersion) }
             if (retryOf != null && prior == null) return Result.failure()
-            val rolls = if (mode == LifeMode.FAST_DAY || mode == LifeMode.MAIN_ACTION) {
-                if (prior != null) Json.decodeFromString<List<Int>>(prior.privateInput).also { require(it.size == 16 && it.all { roll -> roll in 1..100 }) }
-                else List(16) { SecureRandom().nextInt(100) + 1 }
-            } else emptyList()
-            val privateInput = Json.encodeToString(rolls)
-            val needsOutcome = state.events.filter { it.status == EventStatus.PLANNED && it.category == "ACTIVITY" && !it.sharedBackground && it.outcome == null && it.startsAt >= now }.map { it.id }
-            val diceContract = if (mode == LifeMode.FAST_DAY) "\n本地骰子槽(索引从0)=$privateInput。需要客观随机结果的事件只使用其activities数组索引对应的outcomeSlot，不得改选槽，并输出outcomeSummary，按${config.outcomeWeights.weights}档位概率叙述。已有计划可使用existingEventId绑定结果，只允许这些ID：$needsOutcome，保持title、起止及placeId完全不变，不重复创建承诺。不得选择重掷，日常吃饭睡眠及亲密背景无须骰子。结果只入隐藏字段，title只写中性安排。" else ""
+            val nativePlan = if (mode in setOf(LifeMode.FAST_DAY, LifeMode.FAST_WEEK)) {
+                if (prior != null) {
+                    if (prior.privateInput.trim().startsWith("[")) NativeLifePlan(rolls = Json.decodeFromString<List<Int>>(prior.privateInput))
+                    else Json.decodeFromString<NativeLifePlan>(prior.privateInput)
+                } else LifeWorldRepository(LifeDatabase.get(applicationContext)).nativePlan(state, now, SecureRandom().nextLong(), mode == LifeMode.FAST_WEEK)
+            } else null
+            val rolls = nativePlan?.rolls ?: if (mode == LifeMode.MAIN_ACTION) List(16) { SecureRandom().nextInt(100)+1 } else emptyList()
+            if (mode in setOf(LifeMode.FAST_DAY, LifeMode.MAIN_ACTION)) require(rolls.size == 16 && rolls.all { it in 1..100 })
+            val privateInput = if (prior != null) prior.privateInput else if (nativePlan != null) Json.encodeToString(nativePlan) else Json.encodeToString(rolls)
+            val knownEvents = (state.events + nativePlan?.events.orEmpty()).associateBy { it.id }
+            val needsOutcome = (nativePlan?.events.orEmpty().map { it.id } + state.events.filter { it.status == EventStatus.PLANNED && it.outcome == null && it.startsAt >= now }.map { it.id }).toSet()
+            val diceContract = if (nativePlan != null) "\n程序已经固定职责、模板及客观结果；不得重选模板、改期、改项目或骰子。只可为这些ID补existingEventId和outcomeSummary：$needsOutcome；补对应结果细节，不必回传所有固定事件。原始随机数不提供；不得另选outcomeSlot。新邀约只作候选，非刚性安排由主模型自主选择。" else ""
+            val nativeContext = nativePlan?.events.orEmpty().joinToString("\n", "\n程序已确定的安排（客观档位仅快速模型可见）：\n") {
+                "ID="+it.id+" "+it.startsAt+"-"+it.endsAt+" "+it.privateDescription+" placeId="+it.placeId+" 客观档位="+it.outcome?.level
+            }.takeIf { nativePlan != null }.orEmpty()
             val subjectiveContract = if (mode in setOf(LifeMode.MAIN_ACTION, LifeMode.MAIN_REFLECT))
                 "\n只返回JSON对象{\"activities\":[],\"evaluation\":null,\"jointItems\":[]}。activities使用前述活动字段，可标important=true。evaluation仅在存在待评价requestId时填写：{requestId,expectedVersion,mood(0..100或null),intimacy(0..100或null),reason,preferences:[{id,description,reason}]}，expectedVersion须等于提供的主观状态版本。主观自由评价，不按固定表加减，不因用户拒绝或不在线惩罚。偏好可自主调整但不可改写已发生事实或既有承诺。共同事项jointItems最多3条：{id,kind:DECISION/NOTICE/SHARE,summary(第一人称),reason,ownWish,createdAt,expiresAt,fallback,options:[],keywords:[]}，时间UTC毫秒，未回应处理不得假设对方同意，完成沟通不等于执行交易。" +
                     (if (mode == LifeMode.MAIN_REFLECT) "\n本次仅评价，activities和jointItems必须为空，不进行行动或购物。" else "\n可一并评价已有经历后自主行动，评价不取代本次行动。") else ""
@@ -100,11 +107,15 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                 "\n共同背景活动仅在已授权范围内可设sharedBackground=true。" +
                 (if (mode == LifeMode.MAIN_ACTION) "\n没有待评价经历时，也可自主审视自己的状态或偏好；此时evaluation.requestId填SELF，不结算任何生活事件，不推断用户未表达的情绪。" else "")
             val worldContract = when (mode) {
-                LifeMode.MAIN_ACTION -> "\n本次对象可增加worldCommands（最多8项，可为空）。每项localId是本次唯一英文数字短ID，action仅可为TRANSFER(fromAccount,toAccount,amountCents整数分)、PURCHASE(fromAccount,online,lines:[{sku,name,quantity,unitPriceCents,unit:份/件/个,food}])、CANCEL_ORDER/REQUEST_RETURN(targetId)、CREATE_TRACK(name,kind:BOOK/FILM/SERIES/VARIETY/GAME/SKILL/WORK/COLLECTION)、START_TRACK/PAUSE_TRACK/ABANDON_TRACK/NEW_CYCLE/REVIEW_TRACK(targetId,detail)、CREATE_PROJECT(name,kind:QUANT/INFRASTRUCTURE)、START_PROJECT/PAUSE_PROJECT/ABANDON_PROJECT/REWORK_PROJECT(targetId)、ADD_IDEA(name,kind:WISH/INSPIRATION/COLLECTION,detail)、CONTACT_NOTE(targetId,detail)。只模拟，不执行真实购买。购买价格仅模拟估计，不伪造来源。未初始化钱包不得消费或转账，也不能自行初始化。新兴趣/项目默认待选，需另加START命令自主开始；targetId可用同次创建的localId。活动可加trackId或projectId关联已开始的兴趣/项目（也可用本次创建localId）；程序在结束后结算，禁止输出进度或余额。已有阶段到100%且需验证时，可安排独立gateCheck=true的项目活动，不能借普通活动跳过验证。返工后的新周期下次窗口再安排。原始骰子及未来结果对你不可见，程序本地生成；不要填outcomeSlot或outcomeSummary。foodRequirements可按sku填写离散整数需求；缺料不虚构食物，留待调整。"
-                LifeMode.FAST_DAY -> "\n若有订单/进度信息，改为JSON对象{activities:[],deliveries:[]}（兼容旧活动数组）。deliveries仅为尚未发货的线上订单规划{orderId,dispatchAt,arrivalAt}，UTC毫秒，发货不早于当前时间、到货在32天内，不得凭空新增订单或消费。活动可加trackId/projectId关联已有ACTIVE兴趣/项目；gateCheck=true仅用于当前阶段已完成后的独立验证。不得新立项、启动或改变兴趣状态。菜单可用foodRequirements:{sku:整数份数}，不得假设未到货库存已可使用。"
+                LifeMode.MAIN_ACTION -> "\n本次对象可增加worldCommands（最多8项，可为空）。每项localId是本次唯一英文数字短ID，action仅可为TRANSFER(fromAccount,toAccount,amountCents整数分)、INVEST(现金fromAccount,投资toAccount,amountCents)、REALIZE(投资fromAccount,现金toAccount,amountCents)、PURCHASE(fromAccount,online,lines:[{sku,name,quantity,unitPriceCents,unit:份/件/个,food}])、CANCEL_ORDER/REQUEST_RETURN(targetId)、CREATE_TRACK(name,kind:BOOK/FILM/SERIES/VARIETY/GAME/SKILL/WORK/COLLECTION)、START_TRACK/PAUSE_TRACK/ABANDON_TRACK/NEW_CYCLE/REVIEW_TRACK(targetId,detail)、CREATE_PROJECT(name,kind:QUANT/INFRASTRUCTURE)、START_PROJECT/PAUSE_PROJECT/ABANDON_PROJECT/REWORK_PROJECT(targetId)、ADD_IDEA(name,kind:WISH/INSPIRATION/COLLECTION,detail)、RESOLVE_IDEA(targetId,kind:FULFILLED/ARCHIVED)、CREATE_CONTACT(name,kind职业,detail关系)、CONTACT_NOTE/CONTACT_PREFERENCE(targetId,detail)。只模拟，不执行真实购买。购买价格仅模拟估计，不伪造来源。未初始化钱包不得消费或转账，也不能自行初始化。新兴趣/项目默认待选，需另加START命令自主开始；targetId可用同次创建的localId。活动可加trackId或projectId关联已开始的兴趣/项目（也可用本次创建localId）；程序在结束后结算，禁止输出进度或余额。已有阶段到100%且需验证时，可安排独立gateCheck=true的项目活动，不能借普通活动跳过验证。返工后的新周期下次窗口再安排。原始骰子及未来结果对你不可见，程序本地生成；不要填outcomeSlot或outcomeSummary。foodRequirements可按sku填写离散整数需求；缺料不虚构食物，留待调整。"
+                LifeMode.FAST_DAY -> "\n若有订单/进度信息，改为JSON对象{activities:[],deliveries:[]}（兼容旧活动数组）。deliveries仅为已下单且尚未完成的线上订单规划或延误更新{orderId,dispatchAt,arrivalAt,shipmentId(拆单可选),lineQuantities(商品行索引到数量),delay(已有物流延误可选)}，UTC毫秒，发货不早于当前时间、到货在32天内，不得凭空新增订单或消费。活动可加trackId/projectId关联已有ACTIVE兴趣/项目；gateCheck=true仅用于当前阶段已完成后的独立验证。不得新立项、启动或改变兴趣状态。菜单可用foodRequirements:{sku:整数份数}，不得假设未到货库存已可使用。"
                 else -> ""
             }
-            val bounded = request.copy(system = request.system + contract + subjectiveContract + voiceContract + worldContract,
+            val request = LifeRequests.build(mode, config.mainModelId, config.fastModelId, assistant.systemPrompt,
+                state, now, selectedEvidence = world?.context.orEmpty() + nativeContext,
+                maxContextChars = config.maxContextChars, maxOutputTokens = config.maxOutputTokens)
+            val followContract = if (mode == LifeMode.MAIN_ACTION) "\n可加followUpDecisions:[{offerId,expectedVersion,action:ACCEPT/DECLINE/DEFER/COUNTEROFFER/ASK_USER/IGNORE,until,startsAt,endsAt}]最多3条。接受时activities加followUpId关联同一候选；需用户参与但尚未明确确认时，只请求ASK_USER形成共同事项，不安排双方承诺。DEFER延后到until；COUNTEROFFER等待下一次正常日模拟给出虚拟第三方答复，不自行视为同意。" else if (mode == LifeMode.FAST_DAY) "\n对象可增加followUpProposals:[{sourceEventId或sourceActivityIndex,kind,summary,contactId(已有关系ID或null),contactName/ contactOccupation(新虚拟联系人可选),topic,expiresAt,proposedStart,proposedEnd,requiresUserAgreement,feeCents}]；无必要后续则为空，限每日2条/未解决5条，CONSULTING才可给模拟合同费用(整数分)，不保证收入。可加followUpResponses:[{offerId,expectedVersion,accepted}]仅回复已提供的待确认反提案。候选在来源事件结束前隐藏，不代表已接受。" else ""
+            val bounded = request.copy(system = request.system + contract + subjectiveContract + voiceContract + worldContract + followContract,
                 context = request.context + diceContract)
             val reserved = bounded.system.toByteArray().size + bounded.context.toByteArray().size + bounded.maxOutputTokens + 512
             val runId = "$roleId:${state.epoch}:${mode.name}:$scheduled" + if (experienceId != null) ":$experienceId" else ""
@@ -123,7 +134,7 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                 }
                 val mainOutput = if (!fast) Json.decodeFromString<MainLifeOutput>(raw) else null
                 if (mode == LifeMode.MAIN_REFLECT) {
-                    require(mainOutput != null && mainOutput.activities.isEmpty() && mainOutput.jointItems.isEmpty() && mainOutput.evaluation != null && mainOutput.voiceText == null && mainOutput.worldCommands.isEmpty())
+                    require(mainOutput != null && mainOutput.activities.isEmpty() && mainOutput.jointItems.isEmpty() && mainOutput.evaluation != null && mainOutput.voiceText == null && mainOutput.worldCommands.isEmpty() && mainOutput.followUpDecisions.isEmpty())
                     return@execute LifeModelResult(evaluation = mainOutput.evaluation)
                 }
                 val fastOutput = if (mode == LifeMode.FAST_DAY && raw.startsWith("{")) Json.decodeFromString<FastLifeOutput>(raw) else null
@@ -136,7 +147,8 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                 require(bindings.distinct().size == bindings.size)
                 val opportunities = mutableListOf<LifeOpportunity>()
                 val eventTravelModes = mutableMapOf<String, String>()
-                val worldBindings = mutableListOf<LifeEventBinding>()
+                val modelEventIds = mutableMapOf<Int, String>()
+                val worldBindings = nativePlan?.bindings.orEmpty().toMutableList()
                 activities.mapIndexedNotNull { index, activity ->
                     if (activity.sharedBackground) require(mode == LifeMode.MAIN_ACTION && config.sharedBackgroundEnabled && config.sharedBackgroundCoLocated) { "LIFE_SHARED_SCOPE_OR_LOCATION" }
                     require(activity.title.isNotBlank() && activity.title.length <= 200)
@@ -156,7 +168,7 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                         require(!activityDate.isBefore(monday) && activityDate.isBefore(monday.plusDays(7)))
                     }
                     if (!LifePlanningPolicy.canSchedule(mode, activity.kind, activity.rigid,
-                        activity.category == "FREE_WINDOW", activity.existingEventId != null)) {
+                        activity.category == "FREE_WINDOW", activity.existingEventId != null) || (fast && world?.nativeWork == true && activity.category == "ACTIVITY" && activity.existingEventId == null && activity.kind in setOf(LifeActivityType.WORK, LifeActivityType.MEETING))) {
                         require(fastMode(mode) && activity.existingEventId == null && activity.opportunityId == null)
                         val summary = if (mode == LifeMode.FAST_DAY) "${activity.kind.neutralTitle}的可选模拟机会" else activity.title
                         opportunities += LifeOpportunity("$runId:offer:$index", summary, activity.startsAt, activity.endsAt, runId)
@@ -165,26 +177,30 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                     require(state.events.none { it.id != activity.existingEventId && it.category != "FREE_WINDOW" && it.status in setOf(EventStatus.PLANNED, EventStatus.RUNNING, EventStatus.COMPLETED) &&
                         activity.startsAt < it.endsAt && activity.endsAt > it.startsAt })
                     activity.outcomeSlot?.let { require(mode == LifeMode.FAST_DAY && it == index) }
+                    val followOffer = activity.followUpId?.let { id ->
+                        require(mode == LifeMode.MAIN_ACTION && mainOutput?.followUpDecisions?.any { it.offerId==id && it.action=="ACCEPT" }==true)
+                        requireNotNull(world?.followUps?.get(id))
+                    }
+                    if (followOffer != null && followOffer.requiresUserAgreement && !followOffer.userAgreed) return@mapIndexedNotNull null
                     val progressActivity = activity.trackId != null || activity.projectId != null
                     val simpleCompletion = activity.trackId != null && (activity.trackId in world?.completionTrackIds.orEmpty() ||
                         mainOutput?.worldCommands?.any { it.localId == activity.trackId && it.action == "CREATE_TRACK" && it.kind == "COLLECTION" } == true)
                     require(!progressActivity || activity.category == "ACTIVITY" && !activity.sharedBackground)
                     require(!activity.gateCheck || activity.projectId != null)
-                    val outcome = activity.outcomeSlot?.let { slot ->
-                        require(slot in rolls.indices)
-                        val summary = activity.outcomeSummary ?: error("Missing hidden result")
-                        require(summary.length in 1..1000)
-                        HiddenOutcome(rolls[slot], config.outcomeWeights.levelFor(rolls[slot]), summary, state.configVersion)
-                    } ?: if (progressActivity && !simpleCompletion && mode in setOf(LifeMode.MAIN_ACTION, LifeMode.FAST_DAY)) {
+                    val known = activity.existingEventId?.let { id -> nativePlan?.events?.find { it.id == id } }
+                    val outcome = known?.outcome?.let { original ->
+                        val summary = activity.outcomeSummary?.takeIf { it.length in 1..1000 }
+                        if (summary == null) original else original.copy(summary = original.level.name + "（模拟）：" + summary)
+                    } ?: if (((mode == LifeMode.FAST_DAY && activity.outcomeSlot != null) || progressActivity || followOffer != null) && !simpleCompletion && mode in setOf(LifeMode.MAIN_ACTION, LifeMode.FAST_DAY)) {
                         val level = config.outcomeWeights.levelFor(rolls[index])
                         val description = listOf("进展受阻", "进展有限", "正常推进", "进展顺利", "进展突出")[level.ordinal]
-                        HiddenOutcome(rolls[index], level, "${activity.kind.neutralTitle}：$description（模拟）", state.configVersion)
+                        HiddenOutcome(rolls[index], level, activity.kind.neutralTitle+"："+description+"（模拟）", state.configVersion)
                     } else null
                     require(activity.placeId == null || config.places.any { it.id == activity.placeId })
                     require(activity.travelMode in setOf("walking", "driving", "transit"))
                     val event = if (activity.existingEventId != null) {
-                        require(mode == LifeMode.FAST_DAY && activity.existingEventId in needsOutcome && outcome != null)
-                        val existing = state.events.first { it.id == activity.existingEventId }
+                        require(mode in setOf(LifeMode.FAST_DAY, LifeMode.FAST_WEEK) && activity.existingEventId in needsOutcome)
+                        val existing = knownEvents.getValue(activity.existingEventId)
                         require(existing.startsAt == activity.startsAt &&
                             existing.endsAt == activity.endsAt && existing.placeId == activity.placeId)
                         existing.copy(outcome = outcome)
@@ -194,19 +210,21 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                             val offer = state.opportunities.first { it.id == id && it.status == "OPEN" && it.expiresAt > now }
                             require(activity.startsAt >= offer.availableFrom && activity.endsAt <= offer.expiresAt)
                         }
-                        eventTravelModes["$runId:$index"] = activity.travelMode
-                        LifeEvent("$runId:$index", roleId,
+                        val eventId = followOffer?.let { it.id + ":accepted" } ?: "$runId:$index"
+                        eventTravelModes[eventId] = activity.travelMode
+                        LifeEvent(eventId, roleId,
                         if (activity.category == "FREE_WINDOW") "自由活动窗口" else activity.kind.neutralTitle,
                         activity.startsAt, activity.endsAt, outcome = outcome, placeId = activity.placeId,
                         category = activity.category,
                         privateDescription = activity.title,
                         opportunityId = activity.opportunityId, descriptionSafeForMain = mode != LifeMode.FAST_DAY,
                         important = activity.important || outcome != null, sharedBackground = activity.sharedBackground,
+                        parentEventId = followOffer?.sourceEventId, chainId = followOffer?.id,
                         projectId = activity.projectId?.let { id ->
                             if (mainOutput?.worldCommands?.any { it.localId == id && it.action == "CREATE_PROJECT" } == true) LifeWorldCommands.resolve(runId, id) else id
                         })
                     }
-                    if (mode in setOf(LifeMode.MAIN_ACTION, LifeMode.FAST_DAY) && (progressActivity || activity.foodRequirements.isNotEmpty())) {
+                    if (mode in setOf(LifeMode.MAIN_ACTION, LifeMode.FAST_DAY) && nativePlan?.events?.none { it.id == event.id } != false && (progressActivity || activity.foodRequirements.isNotEmpty())) {
                         val worldConfig = requireNotNull(world).configuration
                         val trackId = activity.trackId?.let { id -> if (mainOutput?.worldCommands?.any { it.localId == id && it.action in setOf("CREATE_TRACK", "NEW_CYCLE") } == true) LifeWorldCommands.resolve(runId, id) else id }
                         val projectId = activity.projectId?.let { id -> if (mainOutput?.worldCommands?.any { it.localId == id && it.action == "CREATE_PROJECT" } == true) LifeWorldCommands.resolve(runId, id) else id }
@@ -218,8 +236,9 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                             gateCheck = activity.gateCheck, foodRequirements = activity.foodRequirements,
                             ruleSnapshot = if (projectId != null || activity.kind == LifeActivityType.WORK) worldConfig.workRule else worldConfig.readingRule)
                     }
+                    modelEventIds[index] = event.id
                     event
-                }.also { events ->
+                }.let { parsed -> (parsed + nativePlan?.events.orEmpty().filter { item -> parsed.none { it.id == item.id } }).distinctBy { it.id } }.also { events ->
                     val ordered = events.sortedBy { it.startsAt }
                     require(ordered.zipWithNext().all { (a, b) -> a.endsAt <= b.startsAt })
                 }.let { events ->
@@ -244,7 +263,12 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                     }
                     LifeModelResult(events + transit, opportunities = opportunities, evaluation = mainOutput?.evaluation,
                         jointItems = items, voiceText = mainOutput?.voiceText, worldCommands = mainOutput?.worldCommands.orEmpty(),
-                        worldBindings = worldBindings, deliveries = fastOutput?.deliveries.orEmpty())
+                        worldBindings = worldBindings, deliveries = fastOutput?.deliveries.orEmpty(),
+                        followUpDecisions = mainOutput?.followUpDecisions.orEmpty(), followUpResponses = fastOutput?.followUpResponses.orEmpty(),
+                        followUpProposals = fastOutput?.followUpProposals.orEmpty().mapNotNull { proposal ->
+                            val source = proposal.sourceEventId ?: proposal.sourceActivityIndex?.let { modelEventIds[it] } ?: return@mapNotNull null
+                            proposal.copy(sourceEventId = source, sourceActivityIndex = null)
+                        })
                 }
             }
             if (accepted && mode == LifeMode.MAIN_ACTION) LifeVoiceGenerator.generate(applicationContext, runId)

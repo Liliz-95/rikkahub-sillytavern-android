@@ -5,8 +5,8 @@ object LifeWorldEngine {
     data class Advance(val life: LifeState, val world: LifeWorldSave)
 
     fun nextBoundary(world: LifeWorldSave, now: Long): Long? = world.economy.orders
-        .filter { it.online && it.status in setOf(LifeOrderStatus.PAID, LifeOrderStatus.SHIPPED) }
-        .flatMap { listOfNotNull(it.dispatchAt, it.arrivalAt) }.filter { it > now }.minOrNull()
+        .filter { it.status in setOf(LifeOrderStatus.PAID, LifeOrderStatus.SHIPPED, LifeOrderStatus.RETURN_REQUESTED) }
+        .flatMap { listOfNotNull(it.dispatchAt, it.arrivalAt, it.returnAt) + it.shipments.filter { s -> s.status != "DELIVERED" }.flatMap { s -> listOf(s.dispatchAt, s.arrivalAt) } }.filter { it > now }.minOrNull()
 
     fun bind(life: LifeState, world: LifeWorldSave, bindings: List<LifeEventBinding>): LifeWorldSave {
         require(life.roleId == world.meta.roleId && bindings.map { it.eventId }.distinct().size == bindings.size)
@@ -31,6 +31,12 @@ object LifeWorldEngine {
                 if (binding.trackId != null || binding.projectId != null) require(event.outcome != null ||
                     binding.trackId?.let { id -> next.tracks.first { it.id == id }.unit == LifeProgressUnit.COMPLETION } == true)
                 if (binding.foodRequirements.isNotEmpty()) require(next.meta.initializedAt != null)
+                binding.foodRequirements.forEach { (sku,required) ->
+                    val reserved=next.bindings.filter { it.settlement==null && life.events.any { e -> e.id==it.eventId && e.endsAt<=event.endsAt && e.status in setOf(EventStatus.PLANNED,EventStatus.RUNNING) } }.sumOf { it.foodRequirements[sku] ?: 0 }
+                    val available=next.economy.stock.filter { it.food && it.sku==sku && it.receivedAt<=event.startsAt }.sumOf { it.quantity.toLong() }-reserved
+                    if(available<required && next.ideas.none { it.id=="food-needed:"+sku })
+                        next=next.copy(ideas=next.ideas+LifeIdea("food-needed:"+sku,"WISH","菜单食材待补充",sku+" 至少缺少 "+(required-available)+"份；须调整菜单或由主模型决定采购。",event.startsAt,sourceEventId=event.id))
+                }
                 next = next.copy(bindings = next.bindings + binding)
             }
         }
@@ -41,7 +47,8 @@ object LifeWorldEngine {
         require(life.roleId == world.meta.roleId)
         if (!life.enabled) return Advance(life, world)
         val advanced = EventEngine.advance(life, now)
-        var next = world.copy(economy = LifeEconomyEngine.advance(world.economy, now))
+        var next = LifeFinance.advance(world, life, now)
+        next = next.copy(economy = LifeEconomyEngine.advance(next.economy, now))
         val events = advanced.events.associateBy { it.id }
         // Chronological processing gives the same inventory allocation after a restart as live execution.
         world.bindings.filter { it.settlement == null }.sortedBy { events[it.eventId]?.endsAt ?: Long.MAX_VALUE }.forEach { binding ->
@@ -89,6 +96,15 @@ object LifeWorldEngine {
             next = settled(next, binding, LifeBindingSettlement(event.endsAt, status, applied, shortages))
         }
         next = next.copy(offers = LifeFollowUpEngine.advance(advanced, next.offers, now))
+        next.offers.filter { it.status==FollowUpStatus.ACCEPTED && it.feeCents!=null && !it.incomeSettled }.forEach { offer ->
+            val event=advanced.events.find { it.id==offer.acceptedEventId && it.status==EventStatus.COMPLETED && it.endsAt<=now } ?: return@forEach
+            val activation=next.meta.initializedAt
+            if(activation!=null && event.endsAt>=activation) {
+                val gross=if((event.outcome?.level?.ordinal ?: -1)>=OutcomeLevel.NEUTRAL.ordinal) offer.feeCents!! else 0
+                next=LifeFinance.income(next,"consulting:"+offer.id,gross,event.id,event.endsAt)
+            }
+            next=next.copy(offers=next.offers.map { if(it.id==offer.id) it.copy(incomeSettled=true) else it })
+        }
         return Advance(advanced.copy(nextWorldBoundary = nextBoundary(next, now)), next)
     }
 

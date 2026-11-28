@@ -22,7 +22,7 @@ enum class LifeOrderStatus { PAID, SHIPPED, DELIVERED, CANCELLED, RETURN_REQUEST
 data class LifeOrderLine(val sku: String, val name: String, val quantity: Int, val unitPriceCents: Long,
     val unit: String = "份", val food: Boolean = false, val sourceUrl: String? = null, val sourceFetchedAt: Long? = null) {
     init {
-        require(sku.isNotBlank() && name.length in 1..200 && quantity in 1..10000 && unitPriceCents >= 0)
+        require(sku.length in 1..100 && name.length in 1..200 && quantity in 1..10000 && unitPriceCents >= 0)
         require(unit in setOf("份", "件", "个"))
         require(sourceUrl == null || sourceUrl.startsWith("https://") || sourceUrl.startsWith("http://"))
     }
@@ -31,7 +31,8 @@ data class LifeOrderLine(val sku: String, val name: String, val quantity: Int, v
 @Serializable
 data class LifeOrder(val id: String, val accountId: String, val lines: List<LifeOrderLine>, val totalCents: Long,
     val purchasedAt: Long, val online: Boolean, val status: LifeOrderStatus, val sourceId: String,
-    val dispatchAt: Long? = null, val arrivalAt: Long? = null) {
+    val dispatchAt: Long? = null, val arrivalAt: Long? = null, val shipments: List<LifeShipment> = emptyList(),
+    val returnAt: Long? = null, val logisticsNote: String = "") {
     init {
         require(id.isNotBlank() && sourceId.isNotBlank() && lines.isNotEmpty() && lines.size <= 30)
         require(totalCents == lines.fold(0L) { sum, line -> Math.addExact(sum, line.totalCents) })
@@ -81,12 +82,13 @@ object LifeEconomyEngine {
         Triple("property", "房产", 2750L), Triple("other", "其他资产", 790L))
 
     /** User-selected FY2026 snapshot; 19700万元, with no invented gains between September and activation. */
-    fun initialize(state: LifeEconomy, at: Long): LifeEconomy {
+    fun initialize(state: LifeEconomy, at: Long, openingOverrides: Map<String, Long> = emptyMap()): LifeEconomy {
+        require(openingOverrides.keys.all { key -> seed.any { it.first == key } } && openingOverrides.values.all { it >= 0 })
         if (state.initializedAt != null) return state
         require(state.accounts.isEmpty() && state.ledger.isEmpty() && state.orders.isEmpty() && state.stock.isEmpty() && state.receipts.isEmpty())
         val accounts = seed.mapIndexed { index, (id, name, amount) ->
             LifeAccount(id, name, if (index < 4) LifeAssetKind.CASH else if (index < 6) LifeAssetKind.MARKET else LifeAssetKind.FIXED,
-                Math.multiplyExact(amount, 1000000L))
+                openingOverrides[id] ?: Math.multiplyExact(amount, 1000000L))
         }
         val entries = accounts.map { LifeLedgerEntry("opening:${it.id}", "opening", it.id, it.balanceCents, 0,
             it.balanceCents, "OPENING", "FY2026_USER_SNAPSHOT", at) }
@@ -105,8 +107,12 @@ object LifeEconomyEngine {
         state.copy(receipts = state.receipts + EconomyReceipt(id, fingerprint(value)))
 
     private fun move(state: LifeEconomy, transaction: String, accountId: String, delta: Long, kind: String, source: String, at: Long): LifeEconomy {
+        return book(state, transaction, accountId, delta, kind, source, at)
+    }
+
+    internal fun book(state: LifeEconomy, transaction: String, accountId: String, delta: Long, kind: String, source: String, at: Long, nonCash: Boolean = false): LifeEconomy {
         val account = state.accounts.first { it.id == accountId }
-        require(account.kind == LifeAssetKind.CASH) { "Non-cash assets cannot directly fund purchases or transfers" }
+        require(account.kind == LifeAssetKind.CASH || nonCash && account.kind == LifeAssetKind.MARKET) { "Non-cash assets cannot directly fund purchases or transfers" }
         val after = Math.addExact(account.balanceCents, delta)
         require(after >= 0) { "Insufficient simulated funds" }
         val entry = LifeLedgerEntry("$transaction:$accountId", transaction, accountId, delta, account.balanceCents, after, kind, source, at)
@@ -142,8 +148,9 @@ object LifeEconomyEngine {
     }
 
     fun advance(state: LifeEconomy, now: Long): LifeEconomy {
-        var next = state
-        for (order in state.orders) {
+        var next = LifeLogistics.advance(state, now)
+        for (order in next.orders) {
+            if (order.shipments.isNotEmpty()) continue
             if (!order.online || order.status !in setOf(LifeOrderStatus.PAID, LifeOrderStatus.SHIPPED)) continue
             val dispatchAt = order.dispatchAt ?: continue
             val arrivalAt = order.arrivalAt ?: continue

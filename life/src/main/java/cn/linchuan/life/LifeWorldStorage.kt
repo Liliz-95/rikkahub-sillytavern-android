@@ -11,8 +11,19 @@ data class LifeWorldConfiguration(val maxActiveProjects: Int = 3,
     val workTemplates: List<LifeWorkTemplate> = LifeWorkTemplates.defaults,
     val followUpLimits: FollowUpLimits = FollowUpLimits(), val effectiveTaxRateBps: Int? = null,
     val marketSeed: Long = 20260901, val dailyVolatilityBps: Int = 100, val dailyExpectedReturnBps: Int = 0,
-    val drawdownAlertBps: Int = 2000) {
+    val drawdownAlertBps: Int = 2000, val tradingDays: Set<Int> = setOf(1,2,3,4,5),
+    val workDays: Set<Int> = setOf(1,2,3,4,5), val workStart: String = "09:30", val workEnd: String = "17:30",
+    val workPlaceId: String? = null, val maxWeightedMinutesPerDay: Int = 180, val minimumFreeWorkMinutes: Int = 120,
+    val confirmedQuarterlyManagementFeeCents: Long = 0, val fundAumCents: Long? = null,
+    val carryRateBps: Int = 0, val carryShareBps: Int = 0,
+    val openingAccountCents: Map<String, Long> = emptyMap(),
+    val supplies: List<LifeSupplyRule> = listOf(LifeSupplyRule("tissue", "纸巾",14,2000), LifeSupplyRule("detergent", "洗衣液",30,3000))) {
     init {
+        require(workDays.all { it in 1..7 } && java.time.LocalTime.parse(workStart) < java.time.LocalTime.parse(workEnd))
+        require(maxWeightedMinutesPerDay in 0..480 && minimumFreeWorkMinutes in 0..480)
+        require(tradingDays.all { it in 1..7 } && confirmedQuarterlyManagementFeeCents in 0..100000000000L && (fundAumCents == null || fundAumCents >= 0))
+        require(carryRateBps in 0..10000 && carryShareBps in 0..10000 && openingAccountCents.values.all { it >= 0 })
+        require(supplies.size <= 30 && supplies.map { it.id }.distinct().size == supplies.size)
         require(maxActiveProjects in 1..10 && workTemplates.size <= 100 && workTemplates.map { it.id }.distinct().size == workTemplates.size)
         require(effectiveTaxRateBps == null || effectiveTaxRateBps in 0..10000)
         require(marketSeed != 0L && dailyVolatilityBps in 0..10000 && dailyExpectedReturnBps in -9999..9999 && drawdownAlertBps in 1..10000)
@@ -22,8 +33,15 @@ data class LifeWorldConfiguration(val maxActiveProjects: Int = 3,
 @Serializable
 data class LifeWorldMeta(val roleId: String, val initializedAt: Long? = null, val version: Long = 1,
     val configuration: LifeWorldConfiguration = LifeWorldConfiguration(), val lastMarketDay: String = "",
-    val marketPeakCents: Long = 0, val lastDrawdownAlertDay: String = "", val linchuanPreset: Boolean = false) {
-    init { require(roleId.isNotBlank() && version > 0 && marketPeakCents >= 0) }
+    val marketPeakCents: Long = 0, val lastDrawdownAlertDay: String = "", val linchuanPreset: Boolean = false, val marketCostBasis: Map<String, Long> = emptyMap(),
+    val supplyPeriods: Map<String, Long> = emptyMap(), val supplyStarts: Map<String, Long> = emptyMap(), val fundNavBps: Long = 10000, val fundHighWaterNavBps: Long = 10000) {
+    init { require(roleId.isNotBlank() && version > 0 && marketPeakCents >= 0 && marketCostBasis.values.all { it >= 0 } && fundNavBps >= 0 && fundHighWaterNavBps >= 0) }
+}
+
+@Serializable
+data class LifeSupplyRule(val id: String, val name: String, val periodDays: Int, val priceCents: Long,
+    val accountId: String = "household", val enabled: Boolean = true) {
+    init { require(id.isNotBlank() && name.length in 1..100 && periodDays in 1..365 && priceCents in 1..100000000) }
 }
 
 @Serializable
@@ -91,6 +109,33 @@ data class StoredLifeBinding(val roleId: String, val id: String, val payload: St
 
 @Dao
 interface LifeWorldDao {
+    @Query("DELETE FROM life_account WHERE roleId=:role") suspend fun clearAccounts(role: String)
+    @Query("DELETE FROM life_ledger WHERE roleId=:role") suspend fun clearLedger(role: String)
+    @Query("DELETE FROM life_order WHERE roleId=:role") suspend fun clearOrders(role: String)
+    @Query("DELETE FROM life_stock WHERE roleId=:role") suspend fun clearStock(role: String)
+    @Query("DELETE FROM life_economy_receipt WHERE roleId=:role") suspend fun clearReceipts(role: String)
+    @Query("DELETE FROM life_track WHERE roleId=:role") suspend fun clearTracks(role: String)
+    @Query("DELETE FROM life_project WHERE roleId=:role") suspend fun clearProjects(role: String)
+    @Query("DELETE FROM life_follow_up WHERE roleId=:role") suspend fun clearOffers(role: String)
+    @Query("DELETE FROM life_contact WHERE roleId=:role") suspend fun clearContacts(role: String)
+    @Query("DELETE FROM life_idea WHERE roleId=:role") suspend fun clearIdeas(role: String)
+    @Query("DELETE FROM life_event_binding WHERE roleId=:role") suspend fun clearBindings(role: String)
+    @Query("DELETE FROM life_world WHERE roleId=:role") suspend fun clearWorld(role: String)
+    suspend fun clearRole(role: String) {
+        clearAccounts(role)
+        clearLedger(role)
+        clearOrders(role)
+        clearStock(role)
+        clearReceipts(role)
+        clearTracks(role)
+        clearProjects(role)
+        clearOffers(role)
+        clearContacts(role)
+        clearIdeas(role)
+        clearBindings(role)
+        clearWorld(role)
+    }
+
     @Query("SELECT * FROM life_world WHERE roleId=:role") fun observe(role: String): Flow<StoredLifeWorld?>
     @Query("SELECT * FROM life_world WHERE roleId=:role") suspend fun world(role: String): StoredLifeWorld?
     @Query("SELECT * FROM life_world") suspend fun worlds(): List<StoredLifeWorld>

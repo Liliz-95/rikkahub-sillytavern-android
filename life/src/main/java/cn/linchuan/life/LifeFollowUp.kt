@@ -14,9 +14,13 @@ data class LifeFollowUp(val id: String, val roleId: String, val sourceEventId: S
     val kind: String, val summary: String, val contactId: String?, val topic: String, val createdAt: Long,
     val expiresAt: Long, val proposedStart: Long? = null, val proposedEnd: Long? = null,
     val requiresUserAgreement: Boolean = false, val status: FollowUpStatus = FollowUpStatus.HIDDEN,
-    val version: Long = 0, val acceptedEventId: String? = null, val closedAt: Long? = null) {
+    val version: Long = 0, val acceptedEventId: String? = null, val closedAt: Long? = null, val deferredUntil: Long? = null,
+    val counterStart: Long? = null, val counterEnd: Long? = null, val counterPending: Boolean = false,
+    val userAgreedAt: Long? = null, val feeCents: Long? = null, val incomeSettled: Boolean = false) {
     init {
         require(id.isNotBlank() && roleId.isNotBlank() && sourceEventId.isNotBlank() && sourceFingerprint.length == 64)
+        require(feeCents == null || kind == "CONSULTING" && feeCents in 1..100000000)
+        require(!counterPending || counterStart != null && counterEnd != null && counterEnd > counterStart)
         require(kind.length in 1..60 && summary.length in 1..500 && topic.length in 1..100 && expiresAt > createdAt && version >= 0)
         require((proposedStart == null && proposedEnd == null) || (proposedStart != null && proposedEnd != null && proposedEnd > proposedStart))
     }
@@ -26,10 +30,49 @@ data class FollowUpLimits(val autoPerDay: Int = 2, val unresolved: Int = 5, val 
     init { require(autoPerDay in 0..20 && unresolved in 0..50 && declineCooldownDays in 0..365) }
 }
 data class VisibleFollowUp(val id: String, val kind: String, val summary: String, val contactId: String?,
-    val expiresAt: Long, val proposedStart: Long?, val proposedEnd: Long?, val version: Long, val requiresUserAgreement: Boolean)
+    val expiresAt: Long, val proposedStart: Long?, val proposedEnd: Long?, val version: Long, val requiresUserAgreement: Boolean, val userAgreed: Boolean, val counterPending: Boolean, val feeCents: Long?, val sourceEventId: String)
 data class FollowUpAcceptance(val life: LifeState, val offers: List<LifeFollowUp>)
 
+@Serializable
+data class LifeFollowUpDecision(val offerId: String, val expectedVersion: Long, val action: String,
+    val until: Long? = null, val startsAt: Long? = null, val endsAt: Long? = null)
+@Serializable
+data class LifeFollowUpResponse(val offerId: String, val expectedVersion: Long, val accepted: Boolean)
+@Serializable
+data class LifeFollowUpProposal(val sourceEventId: String? = null, val sourceActivityIndex: Int? = null,
+    val kind: String, val summary: String, val contactId: String? = null, val topic: String,
+    val expiresAt: Long, val proposedStart: Long? = null, val proposedEnd: Long? = null,
+    val requiresUserAgreement: Boolean = false, val feeCents: Long? = null,
+    val contactName: String? = null, val contactOccupation: String = "")
+
 object LifeFollowUpEngine {
+    fun defer(life: LifeState, offers: List<LifeFollowUp>, decision: LifeFollowUpDecision, now: Long): List<LifeFollowUp> {
+        val latest=advance(life,offers,now)
+        val offer=latest.first { it.id==decision.offerId && it.roleId==life.roleId }
+        require(offer.status==FollowUpStatus.OPEN && offer.version==decision.expectedVersion)
+        val until=decision.until ?: now+3600000
+        require(until>now && until<offer.expiresAt)
+        return latest.map { if(it.id==offer.id) it.copy(deferredUntil=until,version=it.version+1) else it }
+    }
+    fun counter(life: LifeState, offers: List<LifeFollowUp>, decision: LifeFollowUpDecision, now: Long): List<LifeFollowUp> {
+        val latest=advance(life,offers,now)
+        val offer=latest.first { it.id==decision.offerId && it.roleId==life.roleId }
+        require(offer.status==FollowUpStatus.OPEN && offer.version==decision.expectedVersion && !offer.counterPending)
+        val start=requireNotNull(decision.startsAt); val end=requireNotNull(decision.endsAt)
+        require(start>=now && end>start && end<=offer.expiresAt)
+        return latest.map { if(it.id==offer.id) it.copy(counterStart=start,counterEnd=end,counterPending=true,version=it.version+1) else it }
+    }
+    fun respond(life: LifeState, offers: List<LifeFollowUp>, response: LifeFollowUpResponse, now: Long): List<LifeFollowUp> {
+        val latest=advance(life,offers,now)
+        val offer=latest.first { it.id==response.offerId && it.roleId==life.roleId }
+        require(offer.status==FollowUpStatus.OPEN && offer.counterPending && offer.version==response.expectedVersion)
+        return latest.map { if(it.id!=offer.id) it else it.copy(
+            counterPending=false,proposedStart=if(response.accepted)it.counterStart else it.proposedStart,
+            proposedEnd=if(response.accepted)it.counterEnd else it.proposedEnd,
+            status=if(response.accepted)FollowUpStatus.OPEN else FollowUpStatus.DECLINED,
+            version=it.version+1,closedAt=if(response.accepted)null else now) }
+    }
+
     fun fingerprint(event: LifeEvent): String = MessageDigest.getInstance("SHA-256")
         .digest(Json.encodeToString(event.copy(status = EventStatus.PLANNED)).toByteArray())
         .joinToString("") { "%02x".format(it) }
@@ -46,7 +89,7 @@ object LifeFollowUpEngine {
             source.status in setOf(EventStatus.PLANNED, EventStatus.RUNNING, EventStatus.COMPLETED))
         require(proposal.sourceFingerprint == fingerprint(source) && proposal.createdAt == now && proposal.expiresAt > maxOf(now, source.endsAt))
         require(proposal.proposedStart == null || proposal.proposedStart >= maxOf(now, source.endsAt))
-        require(latest.none { it.roleId == life.roleId && it.sourceEventId == source.id })
+        if (latest.any { it.roleId == life.roleId && it.sourceEventId == source.id }) return latest
         val roleOffers = latest.filter { it.roleId == life.roleId }
         val zone = ZoneId.of(life.configuration.zoneId)
         val day = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
@@ -73,9 +116,9 @@ object LifeFollowUpEngine {
     }
 
     fun visible(life: LifeState, offers: List<LifeFollowUp>, now: Long): List<VisibleFollowUp> =
-        advance(life, offers, now).filter { it.roleId == life.roleId && it.status == FollowUpStatus.OPEN }
+        advance(life, offers, now).filter { it.roleId == life.roleId && it.status == FollowUpStatus.OPEN && (it.deferredUntil == null || now >= it.deferredUntil) }
             .sortedBy { it.expiresAt }.take(3).map { VisibleFollowUp(it.id, it.kind, it.summary, it.contactId, it.expiresAt,
-                it.proposedStart, it.proposedEnd, it.version, it.requiresUserAgreement) }
+                it.proposedStart, it.proposedEnd, it.version, it.requiresUserAgreement, it.userAgreedAt != null, it.counterPending, it.feeCents, it.sourceEventId) }
 
     fun decline(life: LifeState, offers: List<LifeFollowUp>, id: String, expectedVersion: Long, now: Long): List<LifeFollowUp> {
         val latest = advance(life, offers, now)
@@ -95,7 +138,8 @@ object LifeFollowUpEngine {
             return FollowUpAcceptance(life, latest)
         }
         require(offer.status == FollowUpStatus.OPEN && offer.version == expectedVersion && event.startsAt >= now)
-        require(!offer.requiresUserAgreement || userAgreement)
+        require(!offer.counterPending)
+        require(!offer.requiresUserAgreement || userAgreement) { "LIFE_FOLLOWUP_CONFIRMATION_REQUIRED" }
         require(offer.proposedStart == null || event.startsAt >= offer.proposedStart)
         require(offer.proposedEnd == null || event.endsAt <= offer.proposedEnd)
         require(event.roleId == life.roleId && event.id == "${offer.id}:accepted")
