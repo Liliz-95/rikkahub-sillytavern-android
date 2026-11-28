@@ -177,7 +177,10 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
             }
 
             item("lifeTimeline") {
-                Button(onClick = { showLife = true }) { Text("模拟生活时间线") }
+                Column {
+                    Button(onClick = { navController.navigate(Screen.LifePhone()) }) { Text("模拟生活") }
+                    TextButton(onClick = { showLife = true }) { Text("连接与后台诊断") }
+                }
             }
             item("generalSettings") {
                 var colorMode by rememberColorMode()

@@ -448,6 +448,26 @@ class ChatService(
         }
     }
 
+    /** Only called after the user chooses a window and explicitly sends a mailbox reply. */
+    suspend fun replyLifeVoice(voiceId: String, conversationId: Uuid?, text: String): Uuid {
+        require(text.isNotBlank() && text.length <= 10000)
+        val repository = cn.linchuan.life.LifeRepository(cn.linchuan.life.LifeDatabase.get(context))
+        val voice = repository.voice.first().first { it.id == voiceId }
+        val owner = Uuid.parse(voice.roleId)
+        settingsStore.selectAssistant(owner)
+        val target = conversationId ?: Uuid.random()
+        withLoadedSession(target) { session ->
+            require(session.state.value.assistantId == owner) { "Life voice reply must use its owning role" }
+            synchronized(session) {
+                if (session.inbox.state.value.messages.isEmpty()) session.inbox.resume()
+                session.inbox.enqueue(listOf(UIMessagePart.Text(text)), annotations = listOf(
+                    me.rerere.ai.ui.UIMessageAnnotation.LifeVoiceQuote(voice.id, voice.roleId, voice.text, voice.sentAt)))
+                dispatchInbox(target)
+            }
+        }
+        return target
+    }
+
     /** Enqueue immediately; the result belongs to this item even after edits or later turns. */
     fun enqueueVoiceMessage(conversationId: Uuid, text: String): Deferred<String?> {
         val session = sessionManager.getOrCreate(conversationId)
@@ -517,8 +537,10 @@ class ChatService(
                         messageNodes = it.messageNodes +
                             listOfNotNull(notices.takeIf { n -> n.isNotEmpty() }?.toNoticeNode()) +
                             UIMessage(
+                                id = queued.id,
                                 role = MessageRole.USER,
                                 parts = processedContent,
+                                annotations = queued.annotations,
                             ).toMessageNode(),
                     )
                 }

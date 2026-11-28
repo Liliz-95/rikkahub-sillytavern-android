@@ -15,7 +15,7 @@ class LifePersistenceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase("life-test.db")
         fun open() = Room.databaseBuilder(context, LifeDatabase::class.java, "life-test.db")
-            .addMigrations(LifeDatabase.MIGRATION_1_2, LifeDatabase.MIGRATION_2_3, LifeDatabase.MIGRATION_3_4, LifeDatabase.MIGRATION_4_5).build()
+            .addMigrations(LifeDatabase.MIGRATION_1_2, LifeDatabase.MIGRATION_2_3, LifeDatabase.MIGRATION_3_4, LifeDatabase.MIGRATION_4_5, LifeDatabase.MIGRATION_5_6).build()
         var db = open()
         var repository = LifeRepository(db)
         repository.change("a") { EventEngine.setEnabled(it, true) }
@@ -53,7 +53,7 @@ class LifePersistenceTest {
         old.version = 1
         old.close()
         val db = Room.databaseBuilder(context, LifeDatabase::class.java, "life-migration-test.db")
-            .addMigrations(LifeDatabase.MIGRATION_1_2, LifeDatabase.MIGRATION_2_3, LifeDatabase.MIGRATION_3_4, LifeDatabase.MIGRATION_4_5).build()
+            .addMigrations(LifeDatabase.MIGRATION_1_2, LifeDatabase.MIGRATION_2_3, LifeDatabase.MIGRATION_3_4, LifeDatabase.MIGRATION_4_5, LifeDatabase.MIGRATION_5_6).build()
         db.openHelper.writableDatabase.query("SELECT payload FROM life_state WHERE roleId='a'").use {
             assertTrue(it.moveToFirst())
             assertTrue(it.getString(0).contains("roleId"))

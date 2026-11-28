@@ -30,7 +30,7 @@ object LifeVoiceGenerator {
                 .find { it.id.toString() == providerId && it.apiKey.isNotBlank() } ?: error("VOICE_PROVIDER_UNAVAILABLE")
             val name = MessageDigest.getInstance("SHA-256").digest(voice.id.toByteArray()).joinToString("") { "%02x".format(it) }
             val directory = File(context.filesDir, "life-voice").apply { mkdirs() }
-            val file = File(directory, "$name.audio")
+            val file = File(directory, "$name.audio.partial")
             audio = file
             withTimeout(60000) {
                 var size = 0L
@@ -49,7 +49,10 @@ object LifeVoiceGenerator {
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
             } finally { retriever.release() }
             require(duration != null && duration > 0) { "VOICE_INVALID_AUDIO" }
-            if (!repository.finishVoice(voice.id, file.absolutePath, duration, null)) file.delete()
+            val complete = File(directory, "$name.audio")
+            check(file.renameTo(complete)) { "VOICE_CACHE_PUBLISH_FAILED" }
+            audio = complete
+            if (!repository.finishVoice(voice.id, complete.absolutePath, duration, null)) complete.delete()
         } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
             audio?.delete()
             repository.finishVoice(voice.id, null, null, "SYNTHESIS_TIMEOUT")

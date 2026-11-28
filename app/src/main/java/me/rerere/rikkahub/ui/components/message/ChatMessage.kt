@@ -189,6 +189,14 @@ fun ChatMessage(
             LocalTextStyle provides textStyle,
             LocalWorkspaceId provides assistant?.workspaceId?.toString(),
         ) {
+            message.annotations.filterIsInstance<UIMessageAnnotation.LifeVoiceQuote>().forEach { quote ->
+                Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("引用模拟语音 · ${java.time.Instant.ofEpochMilli(quote.sentAt)}", style = MaterialTheme.typography.labelMedium)
+                        Text(quote.text, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
             MessagePartsBlock(
                 assistant = assistant,
                 role = message.role,
@@ -570,8 +578,8 @@ private fun MessagePartsBlock(
     }
 
     // Annotations (always rendered at the end)
-    if (annotations.isNotEmpty()) {
-        ChatMessageCitations(annotations = annotations)
+    if (annotations.any { it is UIMessageAnnotation.UrlCitation }) {
+        ChatMessageCitations(annotations = annotations.filterIsInstance<UIMessageAnnotation.UrlCitation>())
     }
 }
 
@@ -634,9 +642,10 @@ private fun Modifier.clipDrawing(shape: Shape): Modifier = drawWithCache {
 private fun ChatMessageCitations(annotations: List<UIMessageAnnotation>) {
     var expand by remember { mutableStateOf(false) }
     val urls = remember(annotations) {
-        annotations.map { annotation ->
+        annotations.mapNotNull { annotation ->
             when (annotation) {
                 is UIMessageAnnotation.UrlCitation -> annotation.url
+                else -> null
             }
         }
     }
@@ -681,6 +690,7 @@ private fun ChatMessageCitations(annotations: List<UIMessageAnnotation>) {
                                         )
                                     }
                                 }
+                                else -> Unit
                             }
                         }
                     }

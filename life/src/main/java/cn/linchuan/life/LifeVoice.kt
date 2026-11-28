@@ -18,3 +18,11 @@ data class LifeVoice(@PrimaryKey val id: String, val roleId: String, val runId: 
         require(durationMillis == null || durationMillis >= 0)
     }
 }
+
+/** A user-created chat reference; the mailbox and unread state remain independent. */
+@Entity(tableName = "life_voice_reference")
+@Serializable
+data class LifeVoiceReference(@PrimaryKey val messageId: String, val conversationId: String,
+    val voiceId: String, val roleId: String, val text: String, val sentAt: Long) {
+    init { require(messageId.isNotBlank() && conversationId.isNotBlank() && voiceId.isNotBlank() && text.length in 1..2000) }
+}

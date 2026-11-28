@@ -449,6 +449,15 @@ fun ChatDrawerContent(
                     },
                 )
 
+                DrawerAction(icon = { Icon(HugeIcons.ChartColumn, null) }, label = { Text("模拟生活") }, onClick = { navController.navigate(Screen.LifePhone()) })
+                DrawerAction(icon = { Icon(HugeIcons.InLove, null) }, label = {
+                    val appContext = androidx.compose.ui.platform.LocalContext.current
+                    val mailbox = remember { cn.linchuan.life.LifeRepository(cn.linchuan.life.LifeDatabase.get(appContext)).voice }
+                    val voiceItems by mailbox.collectAsStateWithLifecycle(initialValue = emptyList())
+                    val unread = voiceItems.count { !it.read }
+                    Text("语音信箱" + if (unread > 0) " ($unread)" else "")
+                }, onClick = { navController.navigate(Screen.LifePhone(section = "mailbox")) })
+
                 Spacer(Modifier.weight(1f))
 
                 DrawerAction(

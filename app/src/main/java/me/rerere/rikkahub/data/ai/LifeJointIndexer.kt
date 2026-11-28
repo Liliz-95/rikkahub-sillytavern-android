@@ -36,6 +36,15 @@ class LifeJointIndexer(private val context: Context) {
         val repository = LifeRepository(LifeDatabase.get(context))
         val role = conversation.assistantId.toString()
         val state = repository.states.first().find { it.roleId == role } ?: return
+        // Chat commit is authoritative. This projection is rebuilt on startup/reconciliation too.
+        val dao = LifeDatabase.get(context).dao()
+        conversation.currentMessages.filter { it.role == MessageRole.USER }.forEach { message ->
+            message.annotations.filterIsInstance<me.rerere.ai.ui.UIMessageAnnotation.LifeVoiceQuote>()
+                .filter { it.roleId == role }.forEach { quote ->
+                    if (dao.voice(quote.voiceId) != null) dao.putVoiceReference(LifeVoiceReference(message.id.toString(),
+                        conversation.id.toString(), quote.voiceId, role, quote.text, quote.sentAt))
+                }
+        }
         val visible = conversation.currentMessages.filter {
             !it.isContextCheckpoint && !it.isSynthetic && it.toText().isNotBlank() &&
                 (it.role == MessageRole.USER || (it.role == MessageRole.ASSISTANT && it.finishedAt != null))

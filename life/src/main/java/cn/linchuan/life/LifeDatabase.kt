@@ -66,6 +66,8 @@ interface LifeDao {
     @Query("SELECT * FROM life_voice WHERE id=:id") suspend fun voice(id: String): LifeVoice?
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertVoice(voice: LifeVoice)
     @Update suspend fun updateVoice(voice: LifeVoice)
+    @Query("SELECT * FROM life_voice_reference") suspend fun voiceReferences(): List<LifeVoiceReference>
+    @Upsert suspend fun putVoiceReference(reference: LifeVoiceReference)
     @Query("UPDATE life_voice SET status='CANCELLED', errorCode='CONFIG_CHANGED' WHERE roleId=:roleId AND status IN ('QUEUED','GENERATING')")
     suspend fun cancelVoice(roleId: String)
     @Query("SELECT * FROM life_joint_source WHERE roleId=:roleId ORDER BY windowId, position")
@@ -99,14 +101,15 @@ data class LifeModelResult(val events: List<LifeEvent> = emptyList(), val monthl
     val deliveries: List<LifeDeliveryPlan> = emptyList())
 
 @Serializable
-private data class LifeArchive(val version: Int = 2, val states: List<LifeState>, val runs: List<LifeRun>,
-    val voice: List<LifeVoice> = emptyList(), val worlds: List<LifeWorldSave> = emptyList())
+private data class LifeArchive(val version: Int = 3, val states: List<LifeState>, val runs: List<LifeRun>,
+    val voice: List<LifeVoice> = emptyList(), val worlds: List<LifeWorldSave> = emptyList(),
+    val voiceReferences: List<LifeVoiceReference> = emptyList())
 
 /** Separate database: never changes or substitutes the official chat database. */
 @Database(entities = [StoredLifeState::class, LifeRun::class, LifeVoice::class, StoredJointSource::class, StoredJointCandidate::class,
     StoredLifeWorld::class, StoredLifeAccount::class, StoredLifeLedger::class, StoredLifeOrder::class, StoredLifeStock::class,
     StoredEconomyReceipt::class, StoredLifeTrack::class, StoredLifeProject::class, StoredLifeFollowUp::class,
-    StoredLifeContact::class, StoredLifeIdea::class, StoredLifeBinding::class], version = 5, exportSchema = true)
+    StoredLifeContact::class, StoredLifeIdea::class, StoredLifeBinding::class, LifeVoiceReference::class], version = 6, exportSchema = true)
 abstract class LifeDatabase : RoomDatabase() {
     abstract fun dao(): LifeDao
     abstract fun worldDao(): LifeWorldDao
@@ -142,10 +145,15 @@ abstract class LifeDatabase : RoomDatabase() {
         val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) = LifeWorldSchema.create(db)
         }
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS life_voice_reference (messageId TEXT NOT NULL PRIMARY KEY, conversationId TEXT NOT NULL, voiceId TEXT NOT NULL, roleId TEXT NOT NULL, text TEXT NOT NULL, sentAt INTEGER NOT NULL)")
+            }
+        }
         @Volatile private var instance: LifeDatabase? = null
         fun open(context: Context, name: String): LifeDatabase =
             Room.databaseBuilder(context.applicationContext, LifeDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
         fun get(context: Context): LifeDatabase = instance ?: synchronized(this) {
             instance ?: open(context, NAME).also { instance = it }
         }
@@ -203,14 +211,17 @@ class LifeRepository(private val db: LifeDatabase) {
         oldCandidates.keys.filter { it !in nextCandidates }.forEach { db.dao().deleteJointCandidate(state.roleId, it) }
         nextCandidates.values.filter { it != oldCandidates[it.id] }.forEach { db.dao().putJointCandidate(it) }
     }
-    suspend fun exportBackup(): String = db.withTransaction {
+    suspend fun exportBackup(includeAudio: Boolean = false): String = db.withTransaction {
         json.encodeToString(LifeArchive.serializer(), LifeArchive(states = db.dao().states().map { decode(it) }, runs = db.dao().allRuns(),
-            voice = db.dao().allVoice().map { it.copy(audioPath = null, status = "TEXT_ONLY") }, worlds = LifeWorldRepository(db).exportAll()))
+            voice = db.dao().allVoice().map { voice ->
+                val name = if (includeAudio && voice.status == "READY") voice.audioPath?.let { java.io.File(it).name } else null
+                voice.copy(audioPath = name, status = if (name != null) "READY" else "TEXT_ONLY")
+            }, worlds = LifeWorldRepository(db).exportAll(), voiceReferences = db.dao().voiceReferences()))
     }
     /** Used only on a new staging database, before the common atomic restore journal publishes it. */
-    suspend fun importBackup(contents: String) = db.withTransaction {
+    suspend fun importBackup(contents: String, stagedAudio: java.io.File? = null, publishedAudio: java.io.File? = null) = db.withTransaction {
         val archive = json.decodeFromString<LifeArchive>(contents)
-        require(archive.version in 1..2)
+        require(archive.version in 1..3)
         require(archive.states.map { it.roleId }.distinct().size == archive.states.size)
         require(archive.runs.map { it.id }.distinct().size == archive.runs.size)
         require(db.dao().states().isEmpty() && db.dao().allRuns().isEmpty() && db.dao().allVoice().isEmpty() && db.worldDao().worlds().isEmpty())
@@ -224,8 +235,27 @@ class LifeRepository(private val db: LifeDatabase) {
         }
         archive.states.forEach { write(it.copy(enabled = false, epoch = it.epoch + 1)) }
         require(archive.voice.map { it.id }.distinct().size == archive.voice.size)
-        archive.voice.forEach { require(it.roleId in roles); db.dao().insertVoice(it.copy(audioPath = null, status = "TEXT_ONLY")) }
+        archive.voice.forEach {
+            require(it.roleId in roles)
+            val name = it.audioPath?.takeIf { name -> name.matches(Regex("[a-f0-9]{64}\\.audio")) }
+            val valid = name != null && stagedAudio != null && publishedAudio != null && java.io.File(stagedAudio, name).let { f -> f.isFile && f.length() in 1L..10485760L }
+            db.dao().insertVoice(it.copy(audioPath = if (valid) java.io.File(publishedAudio, name!!).absolutePath else null,
+                status = if (valid) "READY" else "TEXT_ONLY"))
+        }
+        require(archive.voiceReferences.map { it.messageId }.distinct().size == archive.voiceReferences.size)
+        archive.voiceReferences.forEach { ref ->
+            require(ref.roleId in roles && archive.voice.any { it.id == ref.voiceId && it.roleId == ref.roleId })
+            db.dao().putVoiceReference(ref)
+        }
         LifeWorldRepository(db).importAll(archive.worlds, roles)
+    }
+    suspend fun markVoiceRead(id: String, read: Boolean) = db.withTransaction {
+        db.dao().voice(id)?.let { db.dao().updateVoice(it.copy(read = read)) }
+    }
+    suspend fun clearVoiceAudio(id: String): String? = db.withTransaction {
+        val voice = db.dao().voice(id) ?: return@withTransaction null
+        db.dao().updateVoice(voice.copy(audioPath = null, status = "TEXT_ONLY"))
+        voice.audioPath
     }
     suspend fun snapshot(roleId: String, now: Long): String = db.withTransaction {
         // Foreground snapshots never load full-history joint indexes or evidence bodies.

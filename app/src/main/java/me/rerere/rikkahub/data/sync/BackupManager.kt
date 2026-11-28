@@ -58,7 +58,7 @@ class BackupManager(
                     createDatabaseSnapshot(snapshot)
                     addFile(zip, snapshot, DatabaseBackup.ARCHIVE_DATABASE)
                     zip.putNextEntry(ZipEntry("life/state.json"))
-                    val lifeBackup = cn.linchuan.life.LifeRepository(cn.linchuan.life.LifeDatabase.get(context)).exportBackup()
+                    val lifeBackup = cn.linchuan.life.LifeRepository(cn.linchuan.life.LifeDatabase.get(context)).exportBackup(includeAudio = includeFiles)
                     zip.write(lifeBackup.toByteArray(Charsets.UTF_8))
                     zip.closeEntry()
                 }
@@ -73,8 +73,8 @@ class BackupManager(
                         for (file in files.filter { it.isFile }) {
                             currentCoroutineContext().ensureActive()
                             // A media result still being downloaded is incomplete and gets renamed when it finishes.
-                            if (folder == FileFolders.MEDIA_CREATION &&
-                                file.name.endsWith(MediaCreationFiles.PARTIAL_SUFFIX)
+                            if ((folder == FileFolders.MEDIA_CREATION && file.name.endsWith(MediaCreationFiles.PARTIAL_SUFFIX)) ||
+                                (folder == "life-voice" && file.name.endsWith(".partial"))
                             ) {
                                 continue
                             }
@@ -157,7 +157,7 @@ class BackupManager(
                         try {
                             val repository = cn.linchuan.life.LifeRepository(life)
                             // Restore history, but never resume old callbacks or enable paid requests automatically.
-                            repository.importBackup(lifeJson.readText())
+                            repository.importBackup(lifeJson.readText(), File(payload, "files/life-voice"), File(context.filesDir, "life-voice"))
                             DatabaseBackup.checkpoint(life.openHelper.writableDatabase)
                         } finally { life.close() }
                         DatabaseBackup.removeSidecars(stagedLife)
@@ -220,7 +220,7 @@ class BackupManager(
         private const val TAG = "BackupManager"
 
         private val ATTACHMENT_FOLDERS =
-            listOf(FileFolders.UPLOAD, FileFolders.SKILLS, FileFolders.FONTS, FileFolders.MEDIA_CREATION)
+            listOf(FileFolders.UPLOAD, FileFolders.SKILLS, FileFolders.FONTS, FileFolders.MEDIA_CREATION, "life-voice")
 
         /** Backed up with their subdirectories; the other folders only contain top-level files. */
         private val NESTED_ATTACHMENT_FOLDERS = setOf(FileFolders.SKILLS, FileFolders.MEDIA_CREATION)

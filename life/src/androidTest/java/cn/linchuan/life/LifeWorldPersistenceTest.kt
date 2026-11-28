@@ -163,7 +163,7 @@ class LifeWorldPersistenceTest {
             world.initializeLinchuan("r", 100)
             world.change("r") { state -> state.copy(tracks = listOf(LifeActivityTrack("book", "r", LifeTrackKind.BOOK, "模拟书籍"))) }
             val backup = LifeRepository(source).exportBackup()
-            assertEquals(2, Json.parseToJsonElement(backup).let { (it as kotlinx.serialization.json.JsonObject)["version"].toString().toInt() })
+            assertEquals(3, Json.parseToJsonElement(backup).let { (it as kotlinx.serialization.json.JsonObject)["version"].toString().toInt() })
             LifeRepository(target).importBackup(backup)
             val restored = LifeWorldRepository(target).overview("r").first()
             assertEquals(19700000000L, restored.accounts.sumOf { it.balanceCents })

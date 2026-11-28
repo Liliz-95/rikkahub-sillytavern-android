@@ -423,6 +423,10 @@ class RouteActivity : ComponentActivity() {
                                 TranslatorPage()
                             }
 
+                            entry<Screen.LifePhone> { key ->
+                                me.rerere.rikkahub.ui.pages.life.LifePhonePage(key.roleId, key.section)
+                            }
+
                             entry<Screen.Setting> {
                                 SettingPage()
                             }
@@ -706,6 +710,9 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object Translator : Screen
+
+    @Serializable
+    data class LifePhone(val roleId: String? = null, val section: String = "home") : Screen
 
     @Serializable
     data object Setting : Screen
