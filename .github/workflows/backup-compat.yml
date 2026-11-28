@@ -41,7 +41,7 @@ jobs:
           arch: x86_64
           script: |
             chmod +x gradlew
-            ./gradlew :app:connectedDebugAndroidTest -x :web:buildWebUi -Pandroid.testInstrumentationRunnerArguments.class=me.rerere.rikkahub.data.sync.HuadengBackupCompatibilityTest --stacktrace
+            ./gradlew :app:connectedDebugAndroidTest -x :web:buildWebUi -Plinchuan.emulatorAbi=true -Pandroid.testInstrumentationRunnerArguments.class=me.rerere.rikkahub.data.sync.HuadengBackupCompatibilityTest --stacktrace
       - name: Upload import test reports
         if: always()
         uses: actions/upload-artifact@v4

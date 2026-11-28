@@ -245,8 +245,13 @@ android {
         buildConfigField("boolean", "ENABLE_FIREBASE", enableFirebase.toString())
 
         ndk {
-            // 只出 arm64-v8a 单一 APK（Chaquopy 要求 ndk.abiFilters，故不再用 splits abi）
-            abiFilters += listOf("arm64-v8a")
+            // 手机 APK 只出 arm64；模拟器导入测试单独构建 x86_64 变体。
+            // Chaquopy 要求在这里选择 ABI，不使用 splits。
+            abiFilters += if (project.providers.gradleProperty("linchuan.emulatorAbi").orNull == "true") {
+                listOf("x86_64")
+            } else {
+                listOf("arm64-v8a")
+            }
         }
 
         externalNativeBuild {
