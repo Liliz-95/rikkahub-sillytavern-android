@@ -31,7 +31,6 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
         runCatching { repository.expireRuns(System.currentTimeMillis()) }
         runCatching { repository.advanceAll(System.currentTimeMillis(), enqueueReflections = false) }
             .onFailure { error = "时间线暂未更新，请稍后重试。" }
-        LifeWorker.recover(context)
     }
     val state = states.find { it.roleId == selected }
     val runFlow = remember(selected) { repository.runs(selected.orEmpty()) }

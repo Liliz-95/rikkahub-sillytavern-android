@@ -29,10 +29,47 @@ data class LifeWorldOverview(val roleId: String, val initializedAt: Long?, val c
     val stock: List<LifeStock>, val tracks: List<LifeActivityTrack>, val projects: List<LifeProject>,
     val offers: List<VisibleFollowUp>, val contacts: List<LifeContact>, val ideas: List<LifeIdea>)
 
+data class LifeProjectPlanningStage(val stageId: String, val trackId: String)
+data class LifeWorldPlanningView(val configuration: LifeWorldConfiguration, val context: String,
+    val projectStages: Map<String, LifeProjectPlanningStage>, val completionTrackIds: Set<String>)
+
 /** All economic/progress writes share the SAME database transaction as life events and run completion. */
 class LifeWorldRepository(private val db: LifeDatabase) {
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
     private val dao get() = db.worldDao()
+
+    suspend fun planning(role: String, mode: LifeMode, now: Long): LifeWorldPlanningView = db.withTransaction {
+        require(mode in setOf(LifeMode.MAIN_ACTION, LifeMode.FAST_DAY, LifeMode.FAST_WEEK, LifeMode.FAST_MONTH))
+        val world = read(role)
+        val life = db.dao().state(role)?.let { json.decodeFromString<LifeState>(it.payload) } ?: LifeState(role)
+        val context = buildString {
+            append("模拟世界：钱包初始化=${world.meta.initializedAt != null}；金额单位为分；模型不得设置余额或进度；未配置税率时为税前模拟值。\n")
+            world.economy.accounts.forEach { append("账户 ${it.id} ${it.name} ${it.kind} 余额=${it.balanceCents}\n") }
+            world.economy.orders.sortedByDescending { it.purchasedAt }.take(8).forEach {
+                append("订单 ${it.id} 状态=${it.status} online=${it.online} 总价=${it.totalCents} 发货=${it.dispatchAt} 到货=${it.arrivalAt}\n")
+            }
+            world.economy.stock.filter { it.quantity > 0 }.take(30).forEach { append("库存 sku=${it.sku} ${it.name} ${it.quantity}${it.unit} food=${it.food}\n") }
+            world.tracks.filter { it.status != LifeTrackStatus.ABANDONED }.takeLast(12).forEach {
+                append("兴趣 ${it.id} ${it.kind} ${it.name} ${it.status} 进度=${it.current}/${it.target} 周期=${it.cycle}\n")
+            }
+            world.projects.filter { it.status in setOf(LifeProjectStatus.WANTED, LifeProjectStatus.ACTIVE, LifeProjectStatus.PAUSED) }.take(10).forEach {
+                val stage = it.stages[it.currentStage]
+                append("项目 ${it.id} ${it.name} ${it.status} 阶段=${stage.id} 状态=${stage.track.status} 进度=${stage.track.current}/100 独立验证=${stage.requiresGate}\n")
+            }
+            life.events.filter { it.projectId != null && it.endsAt > now && it.status in setOf(EventStatus.PLANNED, EventStatus.RUNNING) }
+                .take(20).forEach { append("既有项目安排 ${it.id} projectId=${it.projectId}\n") }
+            world.contacts.take(10).forEach { append("虚拟关系 ${it.id} ${it.name} ${it.relationship} ${it.history.take(200)}\n") }
+            if (mode == LifeMode.MAIN_ACTION) {
+                LifeFollowUpEngine.visible(life, world.offers, now).forEach { append("可选后续 ${it.id} v=${it.version} ${it.summary} 截止=${it.expiresAt} 需用户确认=${it.requiresUserAgreement}\n") }
+                world.ideas.filter { it.status == "OPEN" }.takeLast(5).forEach { append("${it.kind} ${it.id} ${it.title} ${it.detail.take(100)}\n") }
+                world.bindings.filter { !it.settlement?.foodShortages.isNullOrEmpty() }.takeLast(5).forEach { append("菜单待调整 ${it.eventId} 缺少=${it.settlement!!.foodShortages}\n") }
+            }
+        }
+        LifeWorldPlanningView(world.meta.configuration, context, world.projects.associate { project ->
+            val stage = project.stages[project.currentStage]
+            project.id to LifeProjectPlanningStage(stage.id, stage.track.id)
+        }, world.tracks.filter { it.unit == LifeProgressUnit.COMPLETION }.map { it.id }.toSet())
+    }
 
     fun overview(role: String): Flow<LifeWorldOverview> = dao.observe(role).map {
         db.withTransaction {
@@ -79,7 +116,10 @@ class LifeWorldRepository(private val db: LifeDatabase) {
         val previousReceipts = previous.economy.receipts.associateBy { it.id }
         require(next.economy.receipts.all { previousReceipts[it.id] == null || previousReceipts[it.id] == it })
         val previousBindings = previous.bindings.associateBy { it.eventId }
-        require(next.bindings.all { previousBindings[it.eventId] == null || previousBindings[it.eventId] == it }) { "Event rule snapshots are immutable" }
+        require(next.bindings.all { current -> previousBindings[current.eventId]?.let { old ->
+            old.copy(settlement = null) == current.copy(settlement = null) &&
+                (old.settlement == null || old.settlement == current.settlement)
+        } ?: true }) { "Event rules and completed settlements are immutable" }
         next.economy.accounts.forEach { account ->
             next.economy.ledger.lastOrNull { it.accountId == account.id }?.let { require(it.afterCents == account.balanceCents) }
         }
@@ -97,6 +137,8 @@ class LifeWorldRepository(private val db: LifeDatabase) {
         dao.putContacts(next.contacts.map { StoredLifeContact(role, it.id, json.encodeToString(it)) })
         dao.putIdeas(next.ideas.map { StoredLifeIdea(role, it.id, json.encodeToString(it)) })
         dao.addBindings(next.bindings.filter { it.eventId !in previousBindings }.map { StoredLifeBinding(role, it.eventId, json.encodeToString(it)) })
+        dao.updateBindings(next.bindings.filter { it.eventId in previousBindings && it != previousBindings[it.eventId] }
+            .map { StoredLifeBinding(role, it.eventId, json.encodeToString(it)) })
         // Emits one overview invalidation even when only a balance/order/progress row changed.
         dao.put(StoredLifeWorld(role, json.encodeToString(next.meta)))
     }

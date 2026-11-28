@@ -23,7 +23,8 @@ class LifeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         fun schedule(context: Context, state: LifeState, now: Long = System.currentTimeMillis()) {
             if (!state.enabled) return
             val next = state.events.filter { it.status == EventStatus.PLANNED || it.status == EventStatus.RUNNING }
-                .flatMap { listOf(it.startsAt, it.endsAt) }.filter { it > now }.minOrNull() ?: return
+                .flatMap { listOf(it.startsAt, it.endsAt) }.plus(listOfNotNull(state.nextWorldBoundary))
+                .filter { it > now }.minOrNull() ?: return
             val request = OneTimeWorkRequestBuilder<LifeWorker>()
                 .setInitialDelay((next - now).coerceAtLeast(0), TimeUnit.MILLISECONDS)
                 .addTag("life:${state.roleId}").build()

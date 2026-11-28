@@ -94,7 +94,9 @@ data class LifeOverview(val roleId: String, val enabled: Boolean, val configVers
 data class LifeModelResult(val events: List<LifeEvent> = emptyList(), val monthlySummary: String? = null,
     val opportunities: List<LifeOpportunity> = emptyList(), val evaluation: ExperienceDecision? = null,
     val jointItems: List<JointItem> = emptyList(), val jointResults: List<JointClassification> = emptyList(),
-    val jointThroughSequence: Long? = null, val voiceText: String? = null)
+    val jointThroughSequence: Long? = null, val voiceText: String? = null,
+    val worldCommands: List<LifeWorldCommand> = emptyList(), val worldBindings: List<LifeEventBinding> = emptyList(),
+    val deliveries: List<LifeDeliveryPlan> = emptyList())
 
 @Serializable
 private data class LifeArchive(val version: Int = 2, val states: List<LifeState>, val runs: List<LifeRun>,
@@ -230,7 +232,7 @@ class LifeRepository(private val db: LifeDatabase) {
         val state = db.dao().state(roleId)?.let { json.decodeFromString<LifeState>(it.payload) } ?: LifeState(roleId)
         if (!state.enabled) return@withTransaction ""
         val advanced = EventEngine.advance(state, now)
-        if (advanced != state) db.dao().put(StoredLifeState(roleId, json.encodeToString(LifeState.serializer(), advanced)))
+        // A foreground read must not commit event status ahead of the atomic world settlement.
         StateSnapshotBuilder.build(advanced, now)
     }
     suspend fun jointSnapshot(roleId: String, now: Long): String = db.withTransaction {
@@ -250,7 +252,11 @@ class LifeRepository(private val db: LifeDatabase) {
     suspend fun advanceAll(now: Long, enqueueReflections: Boolean = true): List<LifeState> = db.withTransaction {
             db.dao().states().map { row ->
                 val old = decode(row)
-                val advanced = EventEngine.advance(old, now)
+                val worldRepository = LifeWorldRepository(db)
+                val world = worldRepository.read(old.roleId)
+                val settled = LifeWorldEngine.advance(old, world, now)
+                if (world != settled.world) worldRepository.write(world, settled.world)
+                val advanced = settled.life
                 val next = if (advanced.enabled && enqueueReflections) LifeExperience.enqueueEvents(advanced, now) else advanced
                 if (old != next) write(next)
                 next
@@ -283,14 +289,17 @@ class LifeRepository(private val db: LifeDatabase) {
     suspend fun complete(runId: String, actualTokens: Int, events: List<LifeEvent>, monthlySummary: String? = null,
         opportunities: List<LifeOpportunity> = emptyList(), evaluation: ExperienceDecision? = null,
         jointItems: List<JointItem> = emptyList(), jointResults: List<JointClassification> = emptyList(),
-        jointThroughSequence: Long? = null, voiceText: String? = null): Boolean = db.withTransaction {
+        jointThroughSequence: Long? = null, voiceText: String? = null,
+        worldCommands: List<LifeWorldCommand> = emptyList(), worldBindings: List<LifeEventBinding> = emptyList(),
+        deliveries: List<LifeDeliveryPlan> = emptyList()): Boolean = db.withTransaction {
         require(actualTokens >= 0)
         val run = db.dao().run(runId) ?: return@withTransaction false
         if (run.status !in setOf("RESERVED", "RUNNING", "RECEIVED")) return@withTransaction false
         var state = read(run.roleId)
         val valid = state.enabled && state.epoch == run.epoch && state.configVersion == run.configVersion
         if (run.purpose == "DIAGNOSTIC") require(events.isEmpty() && monthlySummary == null && opportunities.isEmpty() &&
-            evaluation == null && jointItems.isEmpty() && jointResults.isEmpty() && jointThroughSequence == null && voiceText == null)
+            evaluation == null && jointItems.isEmpty() && jointResults.isEmpty() && jointThroughSequence == null && voiceText == null &&
+            worldCommands.isEmpty() && worldBindings.isEmpty() && deliveries.isEmpty())
         if (valid && run.purpose != "DIAGNOSTIC") {
             if (voiceText != null) {
                 require(run.mode == "MAIN_ACTION" && voiceText.length in 1..2000)
@@ -344,6 +353,19 @@ class LifeRepository(private val db: LifeDatabase) {
                     require(run.mode == "MAIN_ACTION" && state.configuration.sharedBackgroundEnabled &&
                         state.configuration.sharedBackgroundCoLocated && event.outcome == null)
                 state = EventEngine.acceptPlannedEvent(state, run.epoch, run.configVersion, event)
+            }
+            if (worldCommands.isNotEmpty() || worldBindings.isNotEmpty() || deliveries.isNotEmpty()) {
+                require(worldCommands.isEmpty() || run.mode == "MAIN_ACTION")
+                require(deliveries.isEmpty() || run.mode == "FAST_DAY")
+                require(worldBindings.isEmpty() || run.mode in setOf("MAIN_ACTION", "FAST_DAY"))
+                val worldRepository = LifeWorldRepository(db)
+                val oldWorld = worldRepository.read(run.roleId)
+                val now = System.currentTimeMillis()
+                var world = LifeWorldCommands.apply(oldWorld, worldCommands, run.id, now)
+                world = LifeWorldCommands.deliveries(world, deliveries, now)
+                world = LifeWorldEngine.bind(state, world, worldBindings)
+                if (world != oldWorld) worldRepository.write(oldWorld, world)
+                state = state.copy(nextWorldBoundary = LifeWorldEngine.nextBoundary(world, now))
             }
             write(state)
         }

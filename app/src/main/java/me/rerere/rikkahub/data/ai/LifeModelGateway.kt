@@ -60,7 +60,8 @@ class LifeModelGateway(private val providers: ProviderManager, private val repos
             val output = decodeOutput(result.message.toText())
             stage = "COMMIT"
             return repository.complete(run.id, actual, output.events, output.monthlySummary, output.opportunities,
-                output.evaluation, output.jointItems, output.jointResults, output.jointThroughSequence, output.voiceText)
+                output.evaluation, output.jointItems, output.jointResults, output.jointThroughSequence, output.voiceText,
+                output.worldCommands, output.worldBindings, output.deliveries)
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable + Dispatchers.IO) {
                 val code = if (cancelled is TimeoutCancellationException) "REQUEST_TIMEOUT" else "CANCELLED"

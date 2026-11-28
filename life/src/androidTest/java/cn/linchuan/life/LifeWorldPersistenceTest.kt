@@ -6,12 +6,100 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LifeWorldPersistenceTest {
+    @Test fun shippedVersionFourSchemaMigratesWithoutRewritingUnknownRunHistory() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val name = "life-world-v4-migration.db"
+        context.deleteDatabase(name)
+        val schema = Json.parseToJsonElement(instrumentation.context.assets.open("cn.linchuan.life.LifeDatabase/4.json")
+            .bufferedReader().use { it.readText() }).jsonObject.getValue("database").jsonObject
+        val old = context.openOrCreateDatabase(name, 0, null)
+        schema.getValue("entities").jsonArray.forEach { item ->
+            val entity = item.jsonObject
+            val table = entity.getValue("tableName").jsonPrimitive.content
+            old.execSQL(entity.getValue("createSql").jsonPrimitive.content.replace("\${TABLE_NAME}", table))
+            entity.getValue("indices").jsonArray.forEach { index ->
+                old.execSQL(index.jsonObject.getValue("createSql").jsonPrimitive.content.replace("\${TABLE_NAME}", table))
+            }
+        }
+        schema.getValue("setupQueries").jsonArray.forEach { old.execSQL(it.jsonPrimitive.content) }
+        old.execSQL("INSERT INTO life_state(roleId,payload) VALUES('r','{\"roleId\":\"r\"}')")
+        old.execSQL("INSERT INTO life_run(id,roleId,day,mode,epoch,configVersion,reservedTokens,status) VALUES('legacy','r','day','FAST_DAY',0,0,4600,'RESERVED')")
+        old.version = 4
+        old.close()
+        val db = LifeDatabase.open(context, name)
+        try {
+            val run = db.dao().run("legacy")!!
+            assertEquals(4600, run.reservedTokens)
+            assertEquals(0L, run.createdAt)
+            assertNull(run.httpStatus)
+            assertNull(run.reasoningLevel)
+            assertNull(run.actualTokens)
+            assertTrue(db.worldDao().worlds().isEmpty())
+            assertEquals("AUTO", LifeRepository(db).states.first().single().configuration.fastReasoningLevel)
+        } finally { db.close(); context.deleteDatabase(name) }
+    }
+
+    @Test fun legacyLogicalVersionOneBackupStillRestoresWithoutInventingMoneyOrUsage() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, LifeDatabase::class.java).build()
+        try {
+            val repo = LifeRepository(db)
+            repo.importBackup("""{"version":1,"states":[{"roleId":"r","enabled":true}],"runs":[]}""")
+            assertFalse(repo.states.first().single().enabled)
+            assertTrue(db.worldDao().worlds().isEmpty())
+            assertEquals("AUTO", repo.states.first().single().configuration.mainReasoningLevel)
+        } finally { db.close() }
+    }
+
+    @Test fun runEventsEconomyAndProgressCommitAndRollbackAsOneTransaction() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, LifeDatabase::class.java).build()
+        try {
+            val world = LifeWorldRepository(db)
+            val repo = LifeRepository(db)
+            world.initializeLinchuan("r", 0)
+            val state = repo.change("r") { EventEngine.setEnabled(it, true) }
+            val now = System.currentTimeMillis()
+            val run = LifeRun("main", "r", "day", "MAIN_ACTION", state.epoch, state.configVersion, 1000)
+            assertTrue(repo.reserve(run, 5, 10000))
+            val event = LifeEvent("book-event", "r", "阅读", now + 1000, now + 2000,
+                outcome = HiddenOutcome(42, OutcomeLevel.GOOD, "模拟阅读顺利", state.configVersion))
+            val commands = listOf(LifeWorldCommand("TRANSFER", "transfer", fromAccount = "reserve", toAccount = "household", amountCents = 100),
+                LifeWorldCommand("CREATE_TRACK", "book", name = "模拟书籍", kind = "BOOK"),
+                LifeWorldCommand("START_TRACK", "start", targetId = "book"))
+            val binding = LifeEventBinding(event.id, trackId = "main:world:book", ruleSnapshot = LifeProgressRule())
+            assertTrue(repo.complete(run.id, 100, listOf(event), worldCommands = commands, worldBindings = listOf(binding)))
+            assertFalse(repo.complete(run.id, 100, listOf(event), worldCommands = commands, worldBindings = listOf(binding)))
+            repo.advanceAll(now + 3000)
+            repo.advanceAll(now + 4000)
+            assertEquals(30, world.overview("r").first().tracks.single().current)
+            assertEquals(10, db.worldDao().ledger("r").size)
+            assertNotNull(world.read("r").bindings.single().settlement)
+            val failed = run.copy(id = "bad")
+            assertTrue(repo.reserve(failed, 5, 10000))
+            val before = world.read("r")
+            try {
+                repo.complete(failed.id, 100, listOf(event.copy(id = "bad-event", startsAt = now + 5000, endsAt = now + 6000)), worldCommands = listOf(
+                    LifeWorldCommand("TRANSFER", "valid", fromAccount = "reserve", toAccount = "household", amountCents = 100),
+                    LifeWorldCommand("SET_BALANCE", "invalid", amountCents = 999999)))
+                fail("Unknown command must reject the whole batch")
+            } catch (_: IllegalStateException) { }
+            assertEquals(before, world.read("r"))
+            assertTrue(repo.states.first().single().events.none { it.id == "bad-event" })
+            assertEquals("RESERVED", db.dao().run("bad")!!.status)
+        } finally { db.close() }
+    }
+
     @Test fun accountLedgerOrderTransactionReopensAndCannotOverdraftOrRewriteHistory() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "life-world-reopen.db"

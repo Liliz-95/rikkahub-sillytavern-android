@@ -49,13 +49,19 @@ data class LifeIdea(val id: String, val kind: String, val title: String, val det
 data class LifeEventBinding(val eventId: String, val trackId: String? = null, val projectId: String? = null,
     val projectStageId: String? = null, val workTemplateId: String? = null, val ruleSnapshot: LifeProgressRule? = null,
     val foodRequirements: Map<String, Int> = emptyMap(), val gateCheck: Boolean = false,
-    val expectedProjectTrackId: String? = null) {
+    val expectedProjectTrackId: String? = null, val settlement: LifeBindingSettlement? = null) {
     init {
         require(eventId.isNotBlank() && (trackId == null || projectId == null))
         require(projectId == null || projectStageId != null && expectedProjectTrackId != null)
         require(foodRequirements.size <= 20 && foodRequirements.all { it.key.isNotBlank() && it.value in 1..1000 })
         require((trackId == null && projectId == null) || ruleSnapshot != null)
     }
+}
+
+@Serializable
+data class LifeBindingSettlement(val at: Long, val status: String, val progressApplied: Boolean = false,
+    val foodShortages: Map<String, Int> = emptyMap()) {
+    init { require(status in setOf("COMPLETED", "CANCELLED", "SKIPPED", "FAILED", "OUTCOME_MISSING", "STAGE_CHANGED")) }
 }
 
 @Entity(tableName = "life_world")
@@ -111,6 +117,7 @@ interface LifeWorldDao {
     @Upsert suspend fun putIdeas(values: List<StoredLifeIdea>)
     @Query("SELECT * FROM life_event_binding WHERE roleId=:role ORDER BY id") suspend fun bindings(role: String): List<StoredLifeBinding>
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun addBindings(values: List<StoredLifeBinding>)
+    @Update suspend fun updateBindings(values: List<StoredLifeBinding>)
 }
 
 internal object LifeWorldSchema {

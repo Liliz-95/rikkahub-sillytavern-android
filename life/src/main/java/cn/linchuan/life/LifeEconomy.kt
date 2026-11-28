@@ -204,7 +204,8 @@ object LifeEconomyEngine {
         val id = "consume:${event.id}:$sku"
         val command = Json.encodeToString(listOf(sku, quantity.toString()))
         if (duplicate(state, id, command)) return state
-        val lots = state.stock.filter { it.sku == sku && it.food }.sortedBy { it.receivedAt }
+        // A restart must not use tomorrow's delivery to fund yesterday's meal.
+        val lots = state.stock.filter { it.sku == sku && it.food && it.receivedAt <= event.endsAt }.sortedBy { it.receivedAt }
         require(lots.sumOf { it.quantity.toLong() } >= quantity) { "Insufficient discrete food units" }
         var remaining = quantity
         val changed = lots.associate { lot ->
