@@ -107,7 +107,10 @@ chaquopy {
             // 出一张静态 PNG，8.1 MB 换来的能力与它高度重叠。
             install("ebooklib")
             install("pyyaml")          // convert.py 的 yaml 分支用它做严格解析
-            install("pypdfium2")       // 自带 android wheel 的 PDFium，PDF 页面渲染
+            // Chaquopy 没有此包的 x86_64 Android wheel；模拟器迁移测试不调用 PDF 渲染。
+            if (project.providers.gradleProperty("linchuan.emulatorAbi").orNull != "true") {
+                install("pypdfium2")   // arm64 手机 APK 的 PDF 页面渲染
+            }
 
             // ── 符号数学与代码解析 ──────────────────────────────
             // 纯 Python 无原生依赖，且都是「聊天里真的会用到」的：

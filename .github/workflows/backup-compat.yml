@@ -7,6 +7,7 @@ on:
     paths:
       - 'app/src/androidTest/java/me/rerere/rikkahub/data/sync/HuadengBackupCompatibilityTest.kt'
       - 'app/src/main/java/me/rerere/rikkahub/data/sync/**'
+      - 'app/build.gradle.kts'
       - '.github/workflows/backup-compat.yml'
 
 permissions:
