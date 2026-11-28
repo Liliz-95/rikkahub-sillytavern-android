@@ -49,13 +49,9 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon :life:testDebugUnitTest --stacktrace --console=plain
-          ./gradlew --no-daemon :app:testGithubDebugUnitTest --tests '*PendingRestoreTest' --stacktrace --console=plain
-      - name: Build signed stage APK
-        if: inputs.build_apk
-        run: ./gradlew --no-daemon :app:assembleGithubDebug --stacktrace --console=plain
+          ./gradlew --no-daemon :app:testGithubDebugUnitTest --tests '*PendingRestoreTest' --tests '*AmapLifeServiceTest' --stacktrace --console=plain
       - name: Compile app integration and persistence tests
-        if: ${{ !inputs.build_apk }}
-        run: ./gradlew --no-daemon :app:compileGithubDebugKotlin :life:assembleDebugAndroidTest --stacktrace --console=plain
+        run: ./gradlew --no-daemon :life:assembleDebugAndroidTest --stacktrace --console=plain
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -68,6 +64,9 @@ jobs:
           target: google_apis
           arch: x86_64
           script: ./gradlew --no-daemon :life:connectedDebugAndroidTest --stacktrace --console=plain
+      - name: Build signed stage APK
+        if: inputs.build_apk
+        run: ./gradlew --no-daemon :app:assembleGithubDebug --stacktrace --console=plain
       - name: Verify package and existing certificate
         if: inputs.build_apk
         env:

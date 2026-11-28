@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import cn.linchuan.life.*
 import kotlinx.coroutines.launch
@@ -17,21 +18,38 @@ import java.time.format.DateTimeFormatter
 @Composable
 fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<String, String>>, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val repository = remember { LifeRepository(LifeDatabase.get(context)) }
-    val states by repository.states.collectAsState(initial = emptyList())
+    val states by repository.overviews.collectAsState(initial = emptyList())
     var selected by remember { mutableStateOf(roles.firstOrNull()?.first) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { LifeWorker.recover(context) }
+    LaunchedEffect(Unit) {
+        runCatching { repository.advanceAll(System.currentTimeMillis()) }
+            .onFailure { error = "时间线暂未更新，请稍后重试。" }
+        LifeWorker.recover(context)
+    }
     val state = states.find { it.roleId == selected }
+    val runFlow = remember(selected) { repository.runs(selected.orEmpty()) }
+    val runs by runFlow.collectAsState(initial = emptyList())
     var showConfiguration by remember { mutableStateOf(false) }
+    var showMaps by remember { mutableStateOf(false) }
     var mainModel by remember(selected, state?.configVersion) { mutableStateOf(state?.configuration?.mainModelId.orEmpty()) }
     var fastModel by remember(selected, state?.configVersion) { mutableStateOf(state?.configuration?.fastModelId.orEmpty()) }
     var fastTokens by remember(selected, state?.configVersion) { mutableStateOf((state?.configuration?.fastDailyTokens ?: 24000).toString()) }
     var mainTokens by remember(selected, state?.configVersion) { mutableStateOf((state?.configuration?.mainDailyTokens ?: 32000).toString()) }
     var zone by remember(selected, state?.configVersion) { mutableStateOf(state?.configuration?.zoneId ?: ZoneId.systemDefault().id) }
-    val now = System.currentTimeMillis()
-    val events = state?.let { EventEngine.visibleEvents(it, now).sortedByDescending { e -> e.startsAt } }.orEmpty()
+    var weights by remember(selected, state?.configVersion) { mutableStateOf(state?.configuration?.outcomeWeights?.weights?.joinToString(",") ?: "3,12,25,55,5") }
+    var fastCalls by remember(selected, state?.configVersion) { mutableStateOf((state?.configuration?.fastDailyCalls ?: 3).toString()) }
+    var mainCalls by remember(selected, state?.configVersion) { mutableStateOf((state?.configuration?.mainDailyCalls ?: 3).toString()) }
+    var inputLimit by remember(selected, state?.configVersion) { mutableStateOf((state?.configuration?.maxContextChars ?: 8000).toString()) }
+    var outputLimit by remember(selected, state?.configVersion) { mutableStateOf((state?.configuration?.maxOutputTokens ?: 2048).toString()) }
+    var dailyAt by remember(selected, state?.configVersion) { mutableStateOf(state?.configuration?.dailySimulationAt ?: "05:45") }
+    var actionsAt by remember(selected, state?.configVersion) { mutableStateOf(state?.configuration?.actionTimes?.joinToString(",") ?: "10:00,17:00") }
+    var weeklyAt by remember(selected, state?.configVersion) { mutableStateOf(state?.configuration?.weeklySimulationAt ?: "19:00") }
+    var monthlyAt by remember(selected, state?.configVersion) { mutableStateOf(state?.configuration?.monthlySimulationAt ?: "20:00") }
+    var worldSummary by remember(selected, state?.configVersion) { mutableStateOf(state?.configuration?.worldSummary.orEmpty()) }
+    val events = state?.events?.sortedByDescending { it.startsAt }.orEmpty()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("模拟生活时间线") },
@@ -59,6 +77,10 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                     }
                 }
                 item { TextButton(onClick = { showConfiguration = !showConfiguration }) { Text("模型与每日预算") } }
+                if (selected != null) item {
+                    TextButton(onClick = { showMaps = !showMaps }) { Text("高德地图配置与地点") }
+                    if (showMaps) LifeMapSettings(selected!!)
+                }
                 if (showConfiguration && selected != null) {
                     item { Text("后台主模型") }
                     items(models, key = { "main:${it.first}" }) { model ->
@@ -71,6 +93,16 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                     item { OutlinedTextField(value = fastTokens, onValueChange = { fastTokens = it }, label = { Text("快速模型每日 Token 上限") }) }
                     item { OutlinedTextField(value = mainTokens, onValueChange = { mainTokens = it }, label = { Text("主模型每日 Token 上限") }) }
                     item { OutlinedTextField(value = zone, onValueChange = { zone = it }, label = { Text("角色时区，例如 Asia/Shanghai") }) }
+                    item { OutlinedTextField(value = weights, onValueChange = { weights = it }, label = { Text("结果概率：大坏、小坏、中性、中好、大好（总和100）") }) }
+                    item { OutlinedTextField(value = fastCalls, onValueChange = { fastCalls = it }, label = { Text("快速模型每日调用上限") }) }
+                    item { OutlinedTextField(value = mainCalls, onValueChange = { mainCalls = it }, label = { Text("主模型每日调用上限") }) }
+                    item { OutlinedTextField(value = inputLimit, onValueChange = { inputLimit = it }, label = { Text("后台动态上下文字数上限") }) }
+                    item { OutlinedTextField(value = outputLimit, onValueChange = { outputLimit = it }, label = { Text("单次输出 Token 上限") }) }
+                    item { OutlinedTextField(value = worldSummary, onValueChange = { worldSummary = it }, label = { Text("快速模型所需的职业与作息摘要（最多2000字）") }) }
+                    item { OutlinedTextField(value = dailyAt, onValueChange = { dailyAt = it }, label = { Text("每日模拟时间 HH:mm") }) }
+                    item { OutlinedTextField(value = actionsAt, onValueChange = { actionsAt = it }, label = { Text("行动窗口 HH:mm，逗号分隔，最多3次") }) }
+                    item { OutlinedTextField(value = weeklyAt, onValueChange = { weeklyAt = it }, label = { Text("周日计划时间 HH:mm") }) }
+                    item { OutlinedTextField(value = monthlyAt, onValueChange = { monthlyAt = it }, label = { Text("月底总结时间 HH:mm") }) }
                     item {
                         Text("主/快调用和预算独立。未配置模型或预算不足时跳过；查看页面不触发调用。")
                         Button(onClick = {
@@ -79,9 +111,14 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                                 runCatching {
                                     val changed = repository.change(roleId) { current ->
                                         LifeTaskClock.configure(current, current.configuration.copy(mainModelId = mainModel,
-                                            fastModelId = fastModel, fastDailyTokens = fastTokens.toInt(), mainDailyTokens = mainTokens.toInt(), zoneId = zone))
+                                            fastModelId = fastModel, fastDailyTokens = fastTokens.toInt(), mainDailyTokens = mainTokens.toInt(), zoneId = zone,
+                                            outcomeWeights = OutcomeWeights(weights.split(',').map { it.trim().toInt() }),
+                                            fastDailyCalls = fastCalls.toInt(), mainDailyCalls = mainCalls.toInt(),
+                                            maxContextChars = inputLimit.toInt(), maxOutputTokens = outputLimit.toInt(),
+                                            worldSummary = worldSummary, dailySimulationAt = dailyAt.trim(),
+                                            actionTimes = actionsAt.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                                            weeklySimulationAt = weeklyAt.trim(), monthlySimulationAt = monthlyAt.trim()))
                                     }
-                                    LifeWorker.schedule(context, changed)
                                     androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag("life:$roleId")
                                     LifeWorker.schedule(context, changed)
                                     me.rerere.rikkahub.data.ai.LifeSimulationScheduler.schedule(context, changed)
@@ -92,10 +129,45 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                     }
                 }
                 if (events.isEmpty()) item { Text("暂无事件。这里仅展示已保存的模拟安排与事实。") }
+                state?.monthlySummary?.takeIf { it.isNotBlank() }?.let { summary ->
+                    item { Text("月度摘要（模型整理，原始事实以时间线为准）\n$summary") }
+                }
+                if (state?.enabled == true && (state.configuration.mainModelId.isBlank() || state.configuration.fastModelId.isBlank())) {
+                    item { Text("后台模型尚未配置，暂不发起付费调用。请在模型与每日预算中选择主、快模型。") }
+                }
+                if (runs.isNotEmpty()) item {
+                    Text("近期后台调用（未知结果保留预算，不自动重试）")
+                    runs.forEach { run ->
+                        val mode = when (run.mode) {
+                            "MAIN_ACTION" -> "自主行动"
+                            "MAIN_REFLECT" -> "状态评价"
+                            "FAST_DAY" -> "每日模拟"
+                            "FAST_WEEK" -> "周计划"
+                            "FAST_MONTH" -> "月度总结"
+                            "FAST_JOINT" -> "共同事项识别"
+                            else -> "后台调用"
+                        }
+                        val status = when (run.status) {
+                            "COMPLETED" -> "已完成"
+                            "STALE" -> "已失效"
+                            else -> "处理中或结果未确认"
+                        }
+                        Text("${run.day} $mode $status · Token ${run.actualTokens?.toString() ?: "预留${run.reservedTokens}"}")
+                    }
+                }
                 items(events, key = { it.id }) { event ->
                     Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(event.title, style = MaterialTheme.typography.titleMedium)
+                            event.placeId?.let { id ->
+                                state?.configuration?.places?.find { it.id == id }?.let { place ->
+                                    Text("模拟地点：${place.name}｜${place.address}（高德，GCJ-02）")
+                                    TextButton(onClick = {
+                                        runCatching { uriHandler.openUri("https://uri.amap.com/marker?position=${place.longitude},${place.latitude}") }
+                                            .onFailure { error = "暂时无法打开外部地图。" }
+                                    }) { Text("在高德地图查看") }
+                                }
+                            }
                             val format = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault())
                             Text("${format.format(Instant.ofEpochMilli(event.startsAt))} — ${format.format(Instant.ofEpochMilli(event.endsAt))}")
                             Text(when (event.status) {

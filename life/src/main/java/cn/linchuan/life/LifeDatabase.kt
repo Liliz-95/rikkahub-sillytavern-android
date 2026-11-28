@@ -39,7 +39,14 @@ interface LifeDao {
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insert(run: LifeRun)
     @Update suspend fun update(run: LifeRun)
     @Query("SELECT * FROM life_run") suspend fun allRuns(): List<LifeRun>
+    @Query("SELECT * FROM life_run WHERE roleId=:roleId ORDER BY rowid DESC LIMIT 10")
+    fun observeRuns(roleId: String): Flow<List<LifeRun>>
 }
+
+data class LifeRunSummary(val mode: String, val status: String, val day: String, val reservedTokens: Int, val actualTokens: Int?)
+data class LifeOverview(val roleId: String, val enabled: Boolean, val configVersion: Long,
+    val configuration: LifeConfiguration, val events: List<VisibleEvent>, val monthlySummary: String)
+data class LifeModelResult(val events: List<LifeEvent> = emptyList(), val monthlySummary: String? = null)
 
 @Serializable
 private data class LifeArchive(val version: Int = 1, val states: List<LifeState>, val runs: List<LifeRun>)
@@ -75,6 +82,14 @@ abstract class LifeDatabase : RoomDatabase() {
 class LifeRepository(private val db: LifeDatabase) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     val states: Flow<List<LifeState>> = db.dao().observe().map { rows -> rows.map { decode(it) } }
+    /** Foreground data boundary: no hidden outcome/roll/private run input exists in this DTO. */
+    val overviews: Flow<List<LifeOverview>> = states.map { values ->
+        val now = System.currentTimeMillis()
+        values.map { LifeOverview(it.roleId, it.enabled, it.configVersion, it.configuration, EventEngine.visibleEvents(it, now), it.monthlySummary) }
+    }
+    fun runs(roleId: String): Flow<List<LifeRunSummary>> = db.dao().observeRuns(roleId).map { runs ->
+        runs.map { LifeRunSummary(it.mode, it.status, it.day, it.reservedTokens, it.actualTokens) }
+    }
     private fun decode(row: StoredLifeState): LifeState = json.decodeFromString<LifeState>(row.payload)
     private suspend fun read(roleId: String) = db.dao().state(roleId)?.let(::decode) ?: LifeState(roleId)
     private suspend fun write(state: LifeState) = db.dao().put(StoredLifeState(state.roleId, json.encodeToString(LifeState.serializer(), state)))
@@ -121,13 +136,17 @@ class LifeRepository(private val db: LifeDatabase) {
         db.dao().insert(run)
         true
     }
-    suspend fun complete(runId: String, actualTokens: Int, events: List<LifeEvent>): Boolean = db.withTransaction {
+    suspend fun complete(runId: String, actualTokens: Int, events: List<LifeEvent>, monthlySummary: String? = null): Boolean = db.withTransaction {
         require(actualTokens >= 0)
         val run = db.dao().run(runId) ?: return@withTransaction false
         if (run.status != "RESERVED") return@withTransaction false
         var state = read(run.roleId)
         val valid = state.enabled && state.epoch == run.epoch && state.configVersion == run.configVersion
         if (valid) {
+            if (monthlySummary != null) {
+                require(run.mode == "FAST_MONTH" && monthlySummary.length in 1..2000 && events.isEmpty())
+                state = state.copy(monthlySummary = monthlySummary)
+            }
             events.forEach { state = EventEngine.acceptPlannedEvent(state, run.epoch, run.configVersion, it) }
             write(state)
         }

@@ -28,6 +28,8 @@ enum class UsageSource {
     TRANSLATION,
     MEMORY,
     OCR,
+    LIFE_MAIN,
+    LIFE_FAST,
 }
 
 /** 记录用量时附带的归属信息 */

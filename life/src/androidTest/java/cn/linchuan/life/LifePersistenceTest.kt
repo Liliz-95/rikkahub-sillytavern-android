@@ -7,6 +7,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import androidx.room.Room
+import androidx.work.testing.TestListenableWorkerBuilder
 
 @RunWith(AndroidJUnit4::class)
 class LifePersistenceTest {
@@ -78,5 +79,26 @@ class LifePersistenceTest {
             assertFalse(copy.complete(run.id, 100, emptyList()))
             assertFalse(copy.reserve(run, 2, 1000))
         } finally { source.close(); target.close() }
+    }
+
+    @Test fun workerCatchesUpPersistedEventsOnceWithoutModelsOrNotifications() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = LifeRepository(LifeDatabase.get(context))
+        val roleId = "worker-${java.util.UUID.randomUUID()}"
+        val now = System.currentTimeMillis()
+        repository.change(roleId) {
+            val enabled = EventEngine.setEnabled(it, true)
+            EventEngine.acceptPlannedEvent(enabled, enabled.epoch, enabled.configVersion,
+                LifeEvent("persisted-event", roleId, "合成恢复事件", now - 20000, now - 10000,
+                    outcome = HiddenOutcome(42, OutcomeLevel.GOOD, "合成已揭晓结果", enabled.configVersion)))
+        }
+        TestListenableWorkerBuilder<LifeWorker>(context).build().doWork()
+        TestListenableWorkerBuilder<LifeWorker>(context).build().doWork()
+        val state = repository.advanceAll(now + 1000).first { it.roleId == roleId }
+        assertEquals(1, state.events.size)
+        assertEquals(EventStatus.COMPLETED, state.events.single().status)
+        assertEquals("合成已揭晓结果", EventEngine.visibleEvents(state, now + 1000).single().revealedSummary)
+        repository.change(roleId) { EventEngine.setEnabled(it, false) }
+        Unit
     }
 }

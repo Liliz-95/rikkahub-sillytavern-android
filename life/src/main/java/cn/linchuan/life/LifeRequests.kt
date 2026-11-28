@@ -1,6 +1,8 @@
 package cn.linchuan.life
 
 import kotlinx.serialization.Serializable
+import java.time.Instant
+import java.time.ZoneId
 
 @Serializable
 enum class LifeMode { FRONT_CHAT, MAIN_ACTION, MAIN_REFLECT, FAST_WEEK, FAST_DAY, FAST_JOINT, FAST_MONTH }
@@ -17,16 +19,43 @@ object LifeRequests {
         val main = mode == LifeMode.MAIN_ACTION || mode == LifeMode.MAIN_REFLECT || mode == LifeMode.FRONT_CHAT
         val model = if (main) mainModelId else fastModelId
         require(model.isNotBlank()) { "Configure the selected life model" }
-        val visible = EventEngine.visibleEvents(state, now).filter { it.status != EventStatus.CANCELLED }
+        if (mode == LifeMode.FAST_JOINT) require(selectedEvidence.isNotBlank()) { "No joint evidence, no request" }
+        val all = EventEngine.visibleEvents(state, now).filter {
+            it.status in setOf(EventStatus.PLANNED, EventStatus.RUNNING, EventStatus.COMPLETED)
+        }
+        val date = Instant.ofEpochMilli(now).atZone(ZoneId.of(state.configuration.zoneId))
+        val nextDayEnd = date.toLocalDate().plusDays(2).atStartOfDay(date.zone).toInstant().toEpochMilli()
+        val monthStart = date.toLocalDate().withDayOfMonth(1).atStartOfDay(date.zone).toInstant().toEpochMilli()
+        val visible = when (mode) {
+            LifeMode.FAST_JOINT -> emptyList()
+            LifeMode.MAIN_REFLECT -> if (selectedEvidence.isNotBlank()) emptyList() else
+                all.filter { it.status == EventStatus.COMPLETED }.sortedByDescending { it.endsAt }.take(3)
+            LifeMode.FAST_DAY -> all.filter { it.endsAt >= now && it.startsAt < nextDayEnd }.sortedBy { it.startsAt }
+            LifeMode.FAST_WEEK -> all.filter { it.endsAt >= now }.sortedBy { it.startsAt }.take(50)
+            LifeMode.FAST_MONTH -> all.filter { it.status == EventStatus.COMPLETED && it.endsAt >= monthStart }
+                .sortedByDescending { it.endsAt }
+            else -> all.filter { it.status == EventStatus.COMPLETED }.sortedByDescending { it.endsAt }.take(10) +
+                all.filter { it.endsAt >= now }.sortedBy { it.startsAt }.take(20)
+        }
         val summaries = "当前UTC毫秒=$now；角色时区=${state.configuration.zoneId}；以下均为模拟安排与已揭晓事实：\n" +
-            visible.joinToString("\n") { "${it.startsAt}-${it.endsAt} ${it.title} ${it.status} ${it.revealedSummary.orEmpty()}" }
-        val context = if (mode == LifeMode.FRONT_CHAT) summaries.take(300) else
-            (summaries + "\n" + selectedEvidence).take(maxContextChars)
+            visible.joinToString("\n") { "ID=${it.id} ${it.startsAt}-${it.endsAt} ${it.title} ${it.status} placeId=${it.placeId} ${it.revealedSummary.orEmpty()}" }
+        val places = state.configuration.places.joinToString("\n") { "${it.id}: ${it.name}（${it.address}，GCJ-02 ${it.longitude},${it.latitude}）" }
+        val body = when (mode) {
+            LifeMode.FAST_JOINT -> "仅判断这些共同事项证据，不决策、不读取其他生活记录：\n$selectedEvidence"
+            LifeMode.MAIN_REFLECT -> summaries + "\n指定评价证据：\n" + selectedEvidence
+            else -> summaries + "\n经用户选择的高德真实地点：\n" + places + "\n必要世界摘要：\n" +
+                state.configuration.worldSummary + "\n此前月度模型整理（非原始事实）：\n" + state.monthlySummary + "\n" + selectedEvidence
+        }
+        val context = if (mode == LifeMode.FRONT_CHAT) StateSnapshotBuilder.build(state, now) else
+            (if (body.length > maxContextChars) "以下片段受预算截断，不代表全部历史。\n$body" else body).take(maxContextChars)
         val system = when (mode) {
             LifeMode.FRONT_CHAT -> "只感知模拟生活状态，不运行或写入生活。"
             LifeMode.MAIN_ACTION -> "你在独立的模拟生活行动窗口中自主决策。输出结构化计划，不执行真实操作。"
             LifeMode.MAIN_REFLECT -> "仅评价已揭晓事件或用户选定片段，输出主观状态、原因与事件引用，不生成行动。"
-            else -> "模拟客观外部世界。模式 ${mode.name}，只输出本模式结构化事实，不决定主观心情。"
+            LifeMode.FAST_DAY -> "模拟当天客观世界，保留已确认安排，一次规划固定事件及自由窗口，不决定主观心情。"
+            LifeMode.FAST_WEEK -> "仅规划下一自然周的固定工作与必要安排，不覆盖已确认承诺，不替角色接受新邀约。"
+            LifeMode.FAST_MONTH -> "仅总结已发生的月度事实及可能的环境机会，不假定角色已作出新决定。"
+            LifeMode.FAST_JOINT -> "只识别交流事实、标签与证据，不替主模型决策，不把关键词命中当双方同意。"
         }
         // Stable instruction/persona prefix is separate from dynamic context for provider caching.
         return LifeRequest(mode, model, system + if (main) "\n$persona" else "", context, maxOutputTokens)

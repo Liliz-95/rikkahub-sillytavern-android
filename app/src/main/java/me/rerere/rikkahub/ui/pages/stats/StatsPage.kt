@@ -725,6 +725,8 @@ private fun sourceLabel(source: SourceUsage): String {
             UsageSource.TRANSLATION -> R.string.stats_page_source_translation
             UsageSource.MEMORY -> R.string.stats_page_source_memory
             UsageSource.OCR -> R.string.stats_page_source_ocr
+            UsageSource.LIFE_MAIN -> return "生活主模型"
+            UsageSource.LIFE_FAST -> return "生活快速模型"
         }
     )
 }

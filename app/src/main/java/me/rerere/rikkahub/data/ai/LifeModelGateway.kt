@@ -10,9 +10,10 @@ import me.rerere.rikkahub.data.datastore.findProvider
 import kotlin.uuid.Uuid
 
 /** No ChatService, Conversation, MCP, device tools or chat history enter this gateway. */
-class LifeModelGateway(private val providers: ProviderManager, private val repository: LifeRepository) {
+class LifeModelGateway(private val providers: ProviderManager, private val repository: LifeRepository,
+    private val usageRecorder: UsageRecorder) {
     suspend fun execute(settings: Settings, request: LifeRequest, run: LifeRun,
-        dailyCalls: Int, dailyTokens: Int, decodeEvents: (String) -> List<LifeEvent>): Boolean {
+        dailyCalls: Int, dailyTokens: Int, decodeOutput: suspend (String) -> LifeModelResult): Boolean {
         require(request.mode != LifeMode.FRONT_CHAT && request.mode.name == run.mode)
         require(request.tools.isEmpty())
         val model = settings.findModelById(Uuid.parse(request.modelId))
@@ -25,16 +26,19 @@ class LifeModelGateway(private val providers: ProviderManager, private val repos
         require(run.reservedTokens >= reserved)
         if (!repository.reserve(run, dailyCalls, dailyTokens)) return false
         // No automatic retry: a network timeout can still have consumed provider budget.
-        val result = providers.getProviderByType(provider).generateText(
+        val source = if (run.mode.startsWith("FAST_")) UsageSource.LIFE_FAST else UsageSource.LIFE_MAIN
+        val result = usageRecorder.wrap(providers.getProviderByType(provider),
+            UsageTag(source, Uuid.parse(run.roleId))).generateText(
             providerSetting = provider,
             messages = listOf(UIMessage.system(request.system), UIMessage.user(request.context)),
             params = TextGenerationParams(model = model.copy(tools = emptySet()),
                 maxTokens = request.maxOutputTokens, tools = emptyList(),
                 customHeaders = model.customHeaders, customBody = emptyList(),
-                sessionId = "life:${run.roleId}:${run.mode}:${run.id}")
+                sessionId = "life:${run.roleId}:${run.mode}")
         )
         val usage = result.usage
         val actual = usage?.let { it.promptTokens + it.completionTokens }?.takeIf { it > 0 } ?: run.reservedTokens
-        return repository.complete(run.id, actual, decodeEvents(result.message.toText()))
+        val output = decodeOutput(result.message.toText())
+        return repository.complete(run.id, actual, output.events, output.monthlySummary)
     }
 }

@@ -16,13 +16,34 @@ data class LifeConfiguration(
     val fastDailyTokens: Int = 24000,
     val mainDailyTokens: Int = 32000,
     val maxContextChars: Int = 8000,
-    val maxOutputTokens: Int = 2048
+    val maxOutputTokens: Int = 2048,
+    val outcomeWeights: OutcomeWeights = OutcomeWeights(),
+    val places: List<VerifiedPlace> = emptyList(),
+    val mapCity: String = "",
+    val worldSummary: String = "",
+    val dailySimulationAt: String = "05:45",
+    val actionTimes: List<String> = listOf("10:00", "17:00"),
+    val weeklySimulationAt: String = "19:00",
+    val monthlySimulationAt: String = "20:00"
 ) {
     init {
         ZoneId.of(zoneId)
         require(fastDailyCalls in 0..10 && mainDailyCalls in 0..10)
         require(fastDailyTokens in 0..1000000 && mainDailyTokens in 0..1000000)
         require(maxContextChars in 300..50000 && maxOutputTokens in 1..16384)
+        require(worldSummary.length <= 2000 && actionTimes.size <= 3)
+        val times = listOf(dailySimulationAt, weeklySimulationAt, monthlySimulationAt) + actionTimes
+        times.forEach { LocalTime.parse(it) }
+        require(times.map { LocalTime.parse(it) }.distinct().size == times.size)
+    }
+}
+
+@Serializable
+data class VerifiedPlace(val id: String, val name: String, val address: String,
+    val longitude: Double, val latitude: Double) {
+    init {
+        require(id.isNotBlank() && name.isNotBlank())
+        require(longitude.isFinite() && latitude.isFinite() && longitude in -180.0..180.0 && latitude in -90.0..90.0)
     }
 }
 
@@ -33,7 +54,10 @@ data class LifeSlot(val mode: LifeMode, val at: Long, val day: String) {
 object LifeTaskClock {
     /** Only future slots. Doze/reboot never queues a burst of missed actions. */
     fun next(now: Long, zoneId: String): LifeSlot {
-        val zone = ZoneId.of(zoneId)
+        return next(now, LifeConfiguration(zoneId = zoneId))
+    }
+    fun next(now: Long, configuration: LifeConfiguration): LifeSlot {
+        val zone = ZoneId.of(configuration.zoneId)
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         return (0L..7L).flatMap { offset ->
             val date = today.plusDays(offset)
@@ -42,11 +66,10 @@ object LifeTaskClock {
                     val at = date.atTime(LocalTime.parse(time)).atZone(zone).toInstant().toEpochMilli()
                     if (at > now) add(LifeSlot(mode, at, date.toString()))
                 }
-                addSlot(LifeMode.FAST_DAY, "05:45")
-                addSlot(LifeMode.MAIN_ACTION, "10:00")
-                addSlot(LifeMode.MAIN_ACTION, "17:00")
-                if (date.dayOfWeek.value == 7) addSlot(LifeMode.FAST_WEEK, "19:00")
-                if (date.dayOfMonth == date.lengthOfMonth()) addSlot(LifeMode.FAST_MONTH, "20:00")
+                addSlot(LifeMode.FAST_DAY, configuration.dailySimulationAt)
+                configuration.actionTimes.forEach { addSlot(LifeMode.MAIN_ACTION, it) }
+                if (date.dayOfWeek.value == 7) addSlot(LifeMode.FAST_WEEK, configuration.weeklySimulationAt)
+                if (date.dayOfMonth == date.lengthOfMonth()) addSlot(LifeMode.FAST_MONTH, configuration.monthlySimulationAt)
             }
         }.minBy { it.at }
     }

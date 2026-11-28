@@ -9,7 +9,7 @@ class LifeRequestsTest {
 
     @Test fun independentModelAndContextBoundaries() {
         LifeMode.entries.forEach { mode ->
-            val request = LifeRequests.build(mode, "main", "fast", "PERSONA", state, 15)
+            val request = LifeRequests.build(mode, "main", "fast", "PERSONA", state, 15, selectedEvidence = "Selected evidence")
             assertFalse(request.context.contains("NEVER_VISIBLE"))
             assertFalse(request.context.contains("roll"))
             assertTrue(request.tools.isEmpty())

@@ -95,4 +95,15 @@ class EventEngineTest {
     fun noUnconfirmedBackfillAfterCatchUp() {
         EventEngine.acceptPlannedEvent(EventEngine.advance(planned(), 300), 0, 0, event.copy(id = "past"))
     }
+
+    @Test fun weeklyCommitmentGetsOneDailyHiddenResultWithoutChangingPlan() {
+        val weekly = event.copy(outcome = null)
+        val state = EventEngine.acceptPlannedEvent(LifeState("role-a", enabled = true), 0, 0, weekly)
+        val bound = EventEngine.acceptPlannedEvent(state, 0, 0, weekly.copy(outcome = outcome))
+        assertEquals(1, bound.events.size)
+        assertEquals(weekly.startsAt, bound.events.single().startsAt)
+        assertEquals(outcome, bound.events.single().outcome)
+        assertEquals(bound, EventEngine.acceptPlannedEvent(bound, 0, 0, weekly.copy(outcome = outcome)))
+        assertNull(EventEngine.visibleEvents(bound, 150).single().revealedSummary)
+    }
 }

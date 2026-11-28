@@ -9,7 +9,10 @@ object StateSnapshotBuilder {
         val next = visible.filter { it.status == EventStatus.PLANNED && it.startsAt > now }.minByOrNull { it.startsAt }
         val lines = buildList {
             add("模拟生活状态（不是现实定位或用户行为）")
-            addAll(current.map { "当前：${it.title}，预计结束UTC毫秒=${it.endsAt}" })
+            addAll(current.map { event ->
+                val place = state.configuration.places.find { it.id == event.placeId }
+                "当前：${event.title}，模拟地点=${place?.name ?: "未知"}，预计结束UTC毫秒=${event.endsAt}"
+            })
             addAll(past.map { "已发生：${it.title} ${it.revealedSummary.orEmpty()}" })
             next?.let { add("下一安排：${it.title}，UTC毫秒=${it.startsAt}，结果未知") }
             if (current.isEmpty()) add("当前无已确认活动，不推断地点或同地状态。")

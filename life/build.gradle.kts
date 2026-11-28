@@ -18,6 +18,7 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.room.testing)
     androidTestImplementation(libs.kotlinx.coroutines.test)
+    androidTestImplementation("androidx.work:work-testing:${libs.versions.workmanager.get()}")
 }
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }

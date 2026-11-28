@@ -46,7 +46,8 @@ data class LifeEvent(
     val startsAt: Long,
     val endsAt: Long,
     val status: EventStatus = EventStatus.PLANNED,
-    val outcome: HiddenOutcome? = null
+    val outcome: HiddenOutcome? = null,
+    val placeId: String? = null
 ) {
     init {
         require(id.isNotBlank() && roleId.isNotBlank())
@@ -63,7 +64,8 @@ data class LifeState(
     val configVersion: Long = 0,
     val lastAdvancedAt: Long = Long.MIN_VALUE,
     val events: List<LifeEvent> = emptyList(),
-    val configuration: LifeConfiguration = LifeConfiguration()
+    val configuration: LifeConfiguration = LifeConfiguration(),
+    val monthlySummary: String = ""
 ) {
     init {
         require(roleId.isNotBlank() && epoch >= 0 && configVersion >= 0)
@@ -80,7 +82,8 @@ data class VisibleEvent(
     val startsAt: Long,
     val endsAt: Long,
     val status: EventStatus,
-    val revealedSummary: String? = null
+    val revealedSummary: String? = null,
+    val placeId: String? = null
 )
 
 object EventEngine {
@@ -92,6 +95,7 @@ object EventEngine {
         enabled = false,
         epoch = state.epoch + 1,
         events = emptyList(),
+        monthlySummary = "",
         lastAdvancedAt = Long.MIN_VALUE
     )
 
@@ -107,6 +111,10 @@ object EventEngine {
         require(event.outcome == null || event.outcome.configVersion == state.configVersion)
         val existing = state.events.find { it.id == event.id }
         if (existing != null) {
+            if (existing.status == EventStatus.PLANNED && existing.outcome == null && event.outcome != null &&
+                existing.startsAt >= state.lastAdvancedAt && existing.copy(outcome = event.outcome) == event) {
+                return state.copy(events = state.events.map { if (it.id == event.id) event else it })
+            }
             // Lifecycle changes do not make a retry a new event or a new roll.
             require(existing.copy(status = EventStatus.PLANNED) == event) { "Conflicting event ID" }
             return state
@@ -160,7 +168,8 @@ object EventEngine {
             status = event.status,
             revealedSummary = event.outcome?.summary?.takeIf {
                 event.status == EventStatus.COMPLETED && now >= event.endsAt
-            }
+            },
+            placeId = event.placeId
         )
     }
 }
