@@ -74,7 +74,13 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                 ) + "\nkind使用WORK/MEETING/MEAL/SLEEP/EXERCISE/TRAVEL/LEISURE/SOCIAL/ERRAND/OTHER，程序仅以中性模板标题提前展示，模型title详情在事件结束前保密。" +
                 (if (mode == LifeMode.FAST_DAY) "\n按当天忙闲同时输出0至3个自由窗口，category=FREE_WINDOW，不能与固定活动重叠；这些窗口决定主模型何时可以行动，不得为兴趣或购物另增唤醒。其他事件category=ACTIVITY。新活动安排在当前时间至少一分钟以后。" else "") +
                 (if (fastMode(mode)) "\n仅客观刚性工作/会议/通勤可设rigid=true。周末和其他非刚性活动只能作为环境机会，程序不会把它们排入已接受日程，由主模型在已有窗口自主决定。" else "\n可用opportunityId表示自主选择已有环境机会，也可不选择。不需要用户逐项审批，不增加额外唤醒。")
-            val rolls = if (mode == LifeMode.FAST_DAY) List(16) { SecureRandom().nextInt(100) + 1 } else emptyList()
+            val retryOf = inputData.getString("retryOf")
+            val prior = retryOf?.let { repository.retrySource(it, roleId, currentDay, state.epoch, state.configVersion) }
+            if (retryOf != null && prior == null) return Result.failure()
+            val rolls = if (mode == LifeMode.FAST_DAY) {
+                if (prior != null) Json.decodeFromString<List<Int>>(prior.privateInput).also { require(it.size == 16 && it.all { roll -> roll in 1..100 }) }
+                else List(16) { SecureRandom().nextInt(100) + 1 }
+            } else emptyList()
             val privateInput = Json.encodeToString(rolls)
             val needsOutcome = state.events.filter { it.status == EventStatus.PLANNED && it.category == "ACTIVITY" && !it.sharedBackground && it.outcome == null && it.startsAt >= now }.map { it.id }
             val diceContract = if (rolls.isNotEmpty()) "\n本地骰子槽(索引从0)=$privateInput。需要客观随机结果的事件可绑定唯一 outcomeSlot，并输出 outcomeSummary，按${config.outcomeWeights.weights}档位概率叙述。已有计划可使用existingEventId绑定结果，只允许这些ID：$needsOutcome，保持title、起止及placeId完全不变，不重复创建承诺。不得选择重掷，日常吃饭睡眠及亲密背景无须骰子。结果只入隐藏字段，title只写中性安排。" else ""
@@ -90,9 +96,9 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
             val reserved = bounded.system.toByteArray().size + bounded.context.toByteArray().size + bounded.maxOutputTokens + 512
             val runId = "$roleId:${state.epoch}:${mode.name}:$scheduled" + if (experienceId != null) ":$experienceId" else ""
             val run = LifeRun(runId, roleId, inputData.getString("day").orEmpty(), mode.name,
-                state.epoch, state.configVersion, reserved, privateInput = privateInput)
+                state.epoch, state.configVersion, reserved, privateInput = privateInput, retryOf = retryOf)
             val fast = mode.name.startsWith("FAST_")
-            val accepted = LifeModelGateway(GlobalContext.get().get<ProviderManager>(), repository, GlobalContext.get().get<UsageRecorder>()).execute(settings, bounded, run,
+            val accepted = LifeModelGateway(GlobalContext.get().get<ProviderManager>(org.koin.core.qualifier.named("lifeProviders")), repository, GlobalContext.get().get<UsageRecorder>()).execute(settings, bounded, run,
                 if (fast) config.fastDailyCalls else config.mainDailyCalls,
                 if (fast) config.fastDailyTokens else config.mainDailyTokens) { output ->
                 val raw = output.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
@@ -117,15 +123,15 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                 val opportunities = mutableListOf<LifeOpportunity>()
                 val eventTravelModes = mutableMapOf<String, String>()
                 activities.mapIndexedNotNull { index, activity ->
-                    if (activity.sharedBackground) require(mode == LifeMode.MAIN_ACTION && config.sharedBackgroundEnabled)
+                    if (activity.sharedBackground) require(mode == LifeMode.MAIN_ACTION && config.sharedBackgroundEnabled && config.sharedBackgroundCoLocated) { "LIFE_SHARED_SCOPE_OR_LOCATION" }
                     require(activity.title.isNotBlank() && activity.title.length <= 200)
                     require(activity.category == "ACTIVITY" || (mode == LifeMode.FAST_DAY && activity.category == "FREE_WINDOW"))
                     if (activity.category == "FREE_WINDOW") require(activity.outcomeSlot == null && activity.existingEventId == null)
-                    require(activity.startsAt >= now && activity.endsAt > activity.startsAt)
-                    require(activity.endsAt <= now + TimeUnit.DAYS.toMillis(32))
+                    require(activity.startsAt >= now && activity.endsAt > activity.startsAt) { "LIFE_PLAN_INVALID_TIME" }
+                    require(activity.endsAt <= now + TimeUnit.DAYS.toMillis(32)) { "LIFE_PLAN_BEYOND_HORIZON" }
                     val roleDate = Instant.ofEpochMilli(scheduled).atZone(ZoneId.of(config.zoneId)).toLocalDate()
                     val activityDate = Instant.ofEpochMilli(activity.startsAt).atZone(ZoneId.of(config.zoneId)).toLocalDate()
-                    if (mode == LifeMode.FAST_DAY && activity.existingEventId == null) require(activityDate == roleDate)
+                    if (mode == LifeMode.FAST_DAY && activity.existingEventId == null) require(activityDate == roleDate) { "LIFE_PLAN_WRONG_DAY" }
                     if (mode == LifeMode.FAST_WEEK) {
                         val monday = roleDate.plusDays(1)
                         require(!activityDate.isBefore(monday) && activityDate.isBefore(monday.plusDays(7)))
@@ -251,13 +257,19 @@ object LifeSimulationScheduler {
         val day = Instant.ofEpochMilli(now).atZone(ZoneId.of(state.configuration.zoneId)).toLocalDate().toString()
         enqueue(context, state, LifeSlot(LifeMode.FAST_DAY, now, day), now)
     }
-    private fun enqueue(context: Context, state: LifeState, slot: LifeSlot, now: Long, experienceId: String? = null) {
+    fun retryToday(context: Context, state: LifeState, parentId: String) {
+        require(state.enabled)
+        val now = System.currentTimeMillis()
+        val day = Instant.ofEpochMilli(now).atZone(ZoneId.of(state.configuration.zoneId)).toLocalDate().toString()
+        enqueue(context, state, LifeSlot(LifeMode.FAST_DAY, now, day), now, retryOf = parentId)
+    }
+    private fun enqueue(context: Context, state: LifeState, slot: LifeSlot, now: Long, experienceId: String? = null, retryOf: String? = null) {
         val work = OneTimeWorkRequestBuilder<LifeSimulationWorker>()
             .setInputData(workDataOf("role" to state.roleId, "epoch" to state.epoch, "mode" to slot.mode.name,
-                "scheduled" to slot.at, "day" to slot.day, "experience" to experienceId))
+                "scheduled" to slot.at, "day" to slot.day, "experience" to experienceId, "retryOf" to retryOf))
             .setInitialDelay((slot.at - now).coerceAtLeast(0), TimeUnit.MILLISECONDS)
             .addTag("life:${state.roleId}").build()
-        WorkManager.getInstance(context).enqueueUniqueWork("life-model:${slot.runId(state.roleId, state.epoch)}:${experienceId.orEmpty()}",
+        WorkManager.getInstance(context).enqueueUniqueWork(if (retryOf != null) "life-retry:$retryOf" else "life-model:${slot.runId(state.roleId, state.epoch)}:${experienceId.orEmpty()}",
             ExistingWorkPolicy.KEEP, work)
     }
 }

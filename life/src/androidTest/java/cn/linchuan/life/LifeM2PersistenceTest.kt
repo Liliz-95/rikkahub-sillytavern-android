@@ -11,6 +11,30 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LifeM2PersistenceTest {
+    @Test fun backgroundScopeDoesNotImplyCoLocationOrUserAgreement() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext, LifeDatabase::class.java).build()
+        try {
+            val repository = LifeRepository(db)
+            val state = repository.change("r") { it.copy(enabled = true, configuration = it.configuration.copy(
+                sharedBackgroundEnabled = true, sharedBackgroundScope = "虚构共同用餐")) }
+            val run = LifeRun("remote", "r", "day", "MAIN_ACTION", state.epoch, state.configVersion, 100)
+            assertTrue(repository.reserve(run, 3, 1000))
+            val now = System.currentTimeMillis()
+            val event = LifeEvent("together", "r", "模拟共同背景", now + 1000, now + 2000, sharedBackground = true)
+            try {
+                repository.complete(run.id, 10, listOf(event))
+                fail("remote state must reject co-located background")
+            } catch (_: IllegalArgumentException) { }
+            assertTrue(repository.states.first().single().events.isEmpty())
+            assertEquals("RESERVED", db.dao().run(run.id)!!.status)
+            val coLocated = repository.change("r") { LifeTaskClock.configure(it, it.configuration.copy(sharedBackgroundCoLocated = true)) }
+            val allowed = run.copy(id = "co-located", epoch = coLocated.epoch, configVersion = coLocated.configVersion)
+            assertTrue(repository.reserve(allowed, 3, 1000))
+            assertTrue(repository.complete(allowed.id, 10, listOf(event)))
+            val remote = repository.change("r") { LifeTaskClock.configure(it, it.configuration.copy(sharedBackgroundCoLocated = false)) }
+            assertEquals(EventStatus.CANCELLED, remote.events.single().status)
+        } finally { db.close() }
+    }
     @Test fun largeWindowIndexUsesSmallRowsAndReopensWithoutBlobLimit() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "life-m2-large-index.db"

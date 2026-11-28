@@ -23,8 +23,10 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
     val states by repository.overviews.collectAsState(initial = emptyList())
     var selected by remember { mutableStateOf(roles.firstOrNull()?.first) }
     var error by remember { mutableStateOf<String?>(null) }
+    var retryParent by remember(selected) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
+        runCatching { repository.expireRuns(System.currentTimeMillis()) }
         runCatching { repository.advanceAll(System.currentTimeMillis(), enqueueReflections = false) }
             .onFailure { error = "时间线暂未更新，请稍后重试。" }
         LifeWorker.recover(context)
@@ -146,6 +148,16 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                         }
                     }) { Text("手动初始化今日剩余日程（使用快速模型预算）") }
                     Text("每日最多一次；已有调用或预算预留时不会重复请求。")
+                    TextButton(onClick = {
+                        val roleId = selected ?: return@TextButton
+                        scope.launch {
+                            runCatching {
+                                val snapshot = repository.change(roleId) { it }
+                                me.rerere.rikkahub.data.ai.LifeDiagnosticWorker.enqueue(context, snapshot)
+                            }.onFailure { error = "测试未启动：请启用生活并配置快速模型。" }
+                        }
+                    }) { Text("独立后台连接测试（占用快速模型调用与Token预算）") }
+                    Text("测试只发固定短文本，不带角色卡、世界书、聊天或工具；不创建日程，不释放或重发旧调用。关掉此页面不取消后台测试。")
                 }
                 state?.monthlySummary?.takeIf { it.isNotBlank() }?.let { summary ->
                     item { Text("月度摘要（模型整理，原始事实以时间线为准）\n$summary") }
@@ -168,9 +180,23 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                         val status = when (run.status) {
                             "COMPLETED" -> "已完成"
                             "STALE" -> "已失效"
-                            else -> "处理中或结果未确认"
+                            "FAILED" -> "失败：${run.errorCode.orEmpty()}"
+                            "REJECTED" -> "未发出：${run.errorCode.orEmpty()}"
+                            "RUNNING" -> "请求进行中"
+                            "RECEIVED" -> "响应已收到，正在校验/提交"
+                            else -> if (run.createdAt == 0L) "旧版未记录终态，用量未确认（不自动重试）" else "已预留，尚未发起"
                         }
-                        Text("${run.day} $mode $status · Token ${run.actualTokens?.toString() ?: "预留${run.reservedTokens}"}")
+                        androidx.compose.foundation.text.selection.SelectionContainer {
+                            Text("${run.day} $mode ${if (run.purpose == "DIAGNOSTIC") "[独立测试]" else ""} $status\n" +
+                                "运行ID=${run.id}\n关联头X-Linchuan-Run-ID=${me.rerere.rikkahub.data.ai.lifeCorrelationId(run.id)}\n发起=${run.startedAt?.let { Instant.ofEpochMilli(it).toString() } ?: "未记录"}；结束=${run.finishedAt?.let { Instant.ofEpochMilli(it).toString() } ?: "未记录"}\n" +
+                                "请求模型=${run.modelName.ifBlank { "未记录" }} / ${run.modelId}；响应模型=${run.responseModel ?: "未提供"}；供应商=${run.providerId}\n供应商请求ID=${run.requestId ?: "未提供"}；响应ID=${run.responseId ?: "未提供"}\n" +
+                                "输入Token=${run.promptTokens?.toString() ?: "未知"}；输出Token=${run.completionTokens?.toString() ?: "未知"}；实际总量=${run.actualTokens?.toString() ?: "未确认"}；预算预留=${run.reservedTokens}\n" +
+                                "本地输入UTF-8字节=${run.inputBytes}；输出上限=${run.outputLimit}；${run.errorDetail.orEmpty()}")
+                        }
+                        if (run.mode == "FAST_DAY" && run.purpose == "SIMULATION" && run.retryOf == null &&
+                            (run.status == "FAILED" || (run.status == "RESERVED" && run.createdAt == 0L))) {
+                            TextButton(onClick = { retryParent = run.id }) { Text("安全恢复今日初始化（可能额外计费）") }
+                        }
                     }
                 }
                 items(events, key = { it.id }) { event ->
@@ -206,4 +232,20 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
     )
+    retryParent?.let { parentId ->
+        AlertDialog(onDismissRequest = { retryParent = null }, title = { Text("恢复今日初始化？") },
+            text = { Text("仅在同一天且生活配置未变时允许恢复一次。保留旧调用及原预留，继续使用原随机结果，不覆盖历史。新请求另占调用和Token预算，可能额外计费；失败不自动重试。可先运行独立连接测试。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    retryParent = null
+                    val roleId = selected ?: return@TextButton
+                    scope.launch {
+                        runCatching {
+                            val snapshot = repository.change(roleId) { it }
+                            me.rerere.rikkahub.data.ai.LifeSimulationScheduler.retryToday(context, snapshot, parentId)
+                        }.onFailure { error = "恢复未启动，请核对角色、日期及预算。" }
+                    }
+                }) { Text("保留原预留并尝试一次") }
+            }, dismissButton = { TextButton(onClick = { retryParent = null }) { Text("取消") } })
+    }
 }

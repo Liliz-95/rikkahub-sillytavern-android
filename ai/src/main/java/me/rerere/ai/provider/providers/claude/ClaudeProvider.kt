@@ -306,7 +306,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             .configureSessionHeaders(providerSetting.baseUrl, params.sessionId)
             .build()
 
-        logRequestBody(TAG, "generateText") { json.encodeToString(requestBody) }
+        logRequestBody(TAG, "generateText", params.sessionId?.startsWith("life:") == true) { json.encodeToString(requestBody) }
 
         val response = client.newCall(request).await()
         if (!response.isSuccessful) {
@@ -357,11 +357,11 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             .configureSessionHeaders(providerSetting.baseUrl, params.sessionId)
             .build()
 
-        logRequestBody(TAG, "streamText") { json.encodeToString(requestBody) }
+        logRequestBody(TAG, "streamText", params.sessionId?.startsWith("life:") == true) { json.encodeToString(requestBody) }
 
         // 整个请求体那一行会被 logcat 截断，再逐条打印一遍消息
         requestBody["messages"]!!.jsonArray.forEach { message ->
-            logRequestBody(TAG, "streamText") { message.toString() }
+            logRequestBody(TAG, "streamText", params.sessionId?.startsWith("life:") == true) { message.toString() }
         }
 
         val decoder = ClaudeStreamDecoder()
@@ -401,11 +401,11 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 try {
                     if (!bodyRaw.isNullOrBlank()) {
                         val bodyElement = Json.parseToJsonElement(bodyRaw)
-                        Log.i(TAG, "Error response: $bodyElement")
+                        if (params.sessionId?.startsWith("life:") != true) Log.i(TAG, "Error response: $bodyElement")
                         exception = bodyElement.parseErrorDetail()
                     }
                 } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
+                    if (params.sessionId?.startsWith("life:") != true) Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
                     e.printStackTrace()
                 } finally {
                     close(exception)

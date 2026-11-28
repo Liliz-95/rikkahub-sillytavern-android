@@ -235,6 +235,10 @@ val dataSourceModule = module {
             .addInterceptor(AIRequestInterceptor())
             .addInterceptor(HttpLoggingInterceptor().apply {
                 redactHeader("Proxy-Authorization")
+                redactHeader("Authorization")
+                redactHeader("x-api-key")
+                redactHeader("xi-api-key")
+                redactHeader("x-goog-api-key")
                 level = HttpLoggingInterceptor.Level.HEADERS
             })
             .build()
@@ -259,6 +263,13 @@ val dataSourceModule = module {
 
     single {
         ProviderManager(client = get(), context = get(), accountCredentials = get<ProviderAccountManager>())
+    }
+    single(org.koin.core.qualifier.named("lifeProviders")) {
+        ProviderManager(client = get<OkHttpClient>().newBuilder()
+            .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 2; maxRequestsPerHost = 2 })
+            .retryOnConnectionFailure(false)
+            .callTimeout(2, TimeUnit.MINUTES).build(),
+            context = get(), accountCredentials = get<ProviderAccountManager>())
     }
 
     single { BackupManager(context = get(), database = get(), settingsStore = get(), json = get()) }

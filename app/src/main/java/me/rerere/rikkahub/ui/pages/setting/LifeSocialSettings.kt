@@ -21,6 +21,7 @@ fun LifeSocialSettings(roleId: String, configuration: LifeConfiguration) {
     var error by remember(roleId) { mutableStateOf<String?>(null) }
     var background by remember(roleId, configuration) { mutableStateOf(configuration.sharedBackgroundScope) }
     var enabled by remember(roleId, configuration) { mutableStateOf(configuration.sharedBackgroundEnabled) }
+    var coLocated by remember(roleId, configuration) { mutableStateOf(configuration.sharedBackgroundCoLocated) }
     var merge by remember(roleId, configuration) { mutableStateOf(configuration.reflectMergeMinutes.toString()) }
     var batch by remember(roleId, social.batchMessages) { mutableStateOf(social.batchMessages.toString()) }
     var interval by remember(roleId, social.intervalMillis) { mutableStateOf((social.intervalMillis / 60000).toString()) }
@@ -67,11 +68,12 @@ fun LifeSocialSettings(roleId: String, configuration: LifeConfiguration) {
         Text("共同背景仅限你明确授权的模拟范围。停止会取消尚未完成的共同背景活动，不代表任何真实行为或新提议的同意。")
         OutlinedTextField(background, { background = it }, label = { Text("允许的虚拟共同背景范围") })
         Row { Checkbox(enabled, { enabled = it }); Text("允许上述虚拟共同背景") }
+        Row { Checkbox(coLocated, { coLocated = it }); Text("明确设定虚构同地；异地时取消（不读取真实定位）") }
         TextButton(onClick = {
             scope.launch { runCatching {
                 repository.change(roleId) { state ->
                     val updated = LifeTaskClock.configure(state, state.configuration.copy(reflectMergeMinutes = merge.toInt(),
-                        sharedBackgroundEnabled = enabled, sharedBackgroundScope = background))
+                        sharedBackgroundEnabled = enabled, sharedBackgroundScope = background, sharedBackgroundCoLocated = coLocated))
                     updated.copy(events = updated.events.map { event ->
                         if ((!enabled || background != state.configuration.sharedBackgroundScope) && event.sharedBackground &&
                             event.status in setOf(EventStatus.PLANNED, EventStatus.RUNNING)) event.copy(status = EventStatus.CANCELLED) else event

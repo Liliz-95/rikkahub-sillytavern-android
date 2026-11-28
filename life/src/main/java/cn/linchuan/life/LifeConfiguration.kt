@@ -28,6 +28,7 @@ data class LifeConfiguration(
     val reflectMergeMinutes: Int = 45,
     val sharedBackgroundEnabled: Boolean = false,
     val sharedBackgroundScope: String = "",
+    val sharedBackgroundCoLocated: Boolean = false,
     val voiceEnabled: Boolean = false,
     val voiceProviderId: String = "",
     val voiceDailyCharacters: Int = 2000
@@ -112,7 +113,8 @@ object LifeTaskClock {
     fun configure(state: LifeState, configuration: LifeConfiguration): LifeState {
         if (configuration == state.configuration) return state
         val revoke = state.configuration.sharedBackgroundEnabled && (!configuration.sharedBackgroundEnabled ||
-            configuration.sharedBackgroundScope != state.configuration.sharedBackgroundScope)
+            configuration.sharedBackgroundScope != state.configuration.sharedBackgroundScope ||
+            (state.configuration.sharedBackgroundCoLocated && !configuration.sharedBackgroundCoLocated))
         return state.copy(configuration = configuration, configVersion = state.configVersion + 1, epoch = state.epoch + 1,
             events = if (revoke) state.events.map {
                 if (it.sharedBackground && it.status in setOf(EventStatus.PLANNED, EventStatus.RUNNING)) it.copy(status = EventStatus.CANCELLED) else it

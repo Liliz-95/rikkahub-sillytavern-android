@@ -24,7 +24,24 @@ data class LifeRun(
     val reservedTokens: Int,
     val actualTokens: Int? = null,
     val status: String = "RESERVED",
-    @ColumnInfo(defaultValue = "''") val privateInput: String = ""
+    @ColumnInfo(defaultValue = "''") val privateInput: String = "",
+    @ColumnInfo(defaultValue = "'SIMULATION'") val purpose: String = "SIMULATION",
+    @ColumnInfo(defaultValue = "0") val createdAt: Long = 0,
+    val startedAt: Long? = null,
+    val finishedAt: Long? = null,
+    @ColumnInfo(defaultValue = "''") val modelId: String = "",
+    @ColumnInfo(defaultValue = "''") val modelName: String = "",
+    @ColumnInfo(defaultValue = "''") val providerId: String = "",
+    val requestId: String? = null,
+    val promptTokens: Int? = null,
+    val completionTokens: Int? = null,
+    @ColumnInfo(defaultValue = "0") val inputBytes: Int = 0,
+    @ColumnInfo(defaultValue = "0") val outputLimit: Int = 0,
+    val errorCode: String? = null,
+    val errorDetail: String? = null,
+    val retryOf: String? = null,
+    val responseId: String? = null,
+    val responseModel: String? = null
 )
 
 @Dao
@@ -60,7 +77,11 @@ interface LifeDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putJointCandidate(row: StoredJointCandidate)
 }
 
-data class LifeRunSummary(val mode: String, val status: String, val day: String, val reservedTokens: Int, val actualTokens: Int?)
+data class LifeRunSummary(val id: String, val mode: String, val status: String, val day: String, val reservedTokens: Int,
+    val actualTokens: Int?, val purpose: String, val createdAt: Long, val startedAt: Long?, val finishedAt: Long?,
+    val modelId: String, val modelName: String, val providerId: String, val requestId: String?,
+    val promptTokens: Int?, val completionTokens: Int?, val inputBytes: Int, val outputLimit: Int,
+    val errorCode: String?, val errorDetail: String?, val retryOf: String?, val responseId: String?, val responseModel: String?)
 data class LifeSocialOverview(val subjective: SubjectiveState = SubjectiveState(), val items: List<JointItem> = emptyList(),
     val pendingCandidates: Int = 0, val sequence: Long = 0, val cursor: Long = 0,
     val batchMessages: Int = 20, val intervalMillis: Long = 7200000)
@@ -99,6 +120,13 @@ abstract class LifeDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_life_voice_roleId_day ON life_voice(roleId, day)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS life_joint_source (roleId TEXT NOT NULL, windowId TEXT NOT NULL, messageId TEXT NOT NULL, position INTEGER NOT NULL, digest TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(roleId, windowId, messageId))")
                 db.execSQL("CREATE TABLE IF NOT EXISTS life_joint_candidate (roleId TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(roleId, id))")
+                listOf("purpose TEXT NOT NULL DEFAULT 'SIMULATION'", "createdAt INTEGER NOT NULL DEFAULT 0",
+                    "startedAt INTEGER", "finishedAt INTEGER", "modelId TEXT NOT NULL DEFAULT ''",
+                    "modelName TEXT NOT NULL DEFAULT ''", "providerId TEXT NOT NULL DEFAULT ''", "requestId TEXT",
+                    "promptTokens INTEGER", "completionTokens INTEGER", "inputBytes INTEGER NOT NULL DEFAULT 0",
+                    "outputLimit INTEGER NOT NULL DEFAULT 0", "errorCode TEXT", "errorDetail TEXT", "retryOf TEXT", "responseId TEXT", "responseModel TEXT").forEach {
+                    db.execSQL("ALTER TABLE life_run ADD COLUMN $it")
+                }
             }
         }
         @Volatile private var instance: LifeDatabase? = null
@@ -128,7 +156,9 @@ class LifeRepository(private val db: LifeDatabase) {
         values.map { LifeOverview(it.roleId, it.enabled, it.configVersion, it.configuration, EventEngine.visibleEvents(it, now), it.monthlySummary) }
     }
     fun runs(roleId: String): Flow<List<LifeRunSummary>> = db.dao().observeRuns(roleId).map { runs ->
-        runs.map { LifeRunSummary(it.mode, it.status, it.day, it.reservedTokens, it.actualTokens) }
+        runs.map { LifeRunSummary(it.id, it.mode, it.status, it.day, it.reservedTokens, it.actualTokens,
+            it.purpose, it.createdAt, it.startedAt, it.finishedAt, it.modelId, it.modelName, it.providerId, it.requestId,
+            it.promptTokens, it.completionTokens, it.inputBytes, it.outputLimit, it.errorCode, it.errorDetail, it.retryOf, it.responseId, it.responseModel) }
     }
     private suspend fun decode(row: StoredLifeState): LifeState {
         val state = json.decodeFromString<LifeState>(row.payload)
@@ -174,7 +204,9 @@ class LifeRepository(private val db: LifeDatabase) {
         archive.runs.forEach { run ->
             require(run.roleId in roles && run.reservedTokens > 0 && (run.actualTokens ?: 0) >= 0)
             require(run.mode in LifeMode.entries.map { it.name })
-            db.dao().insert(run)
+            db.dao().insert(if (run.status in setOf("RESERVED", "RUNNING", "RECEIVED")) run.copy(status = "FAILED",
+                finishedAt = System.currentTimeMillis(), errorCode = "RESTORED_UNCERTAIN",
+                errorDetail = "备份恢复时原请求结果未确认，未恢复付费调用，保留原预留及已知用量。") else run)
         }
         archive.states.forEach { write(it.copy(enabled = false, epoch = it.epoch + 1)) }
         require(archive.voice.map { it.id }.distinct().size == archive.voice.size)
@@ -217,9 +249,21 @@ class LifeRepository(private val db: LifeDatabase) {
         if (!state.enabled || state.epoch != run.epoch || state.configVersion != run.configVersion ||
             run.reservedTokens <= 0 || db.dao().run(run.id) != null) return@withTransaction false
         require(run.mode in LifeMode.entries.map { it.name } && run.mode != "FRONT_CHAT")
-        val used = db.dao().runs(run.roleId, run.day).filter { it.mode.startsWith("FAST_") == run.mode.startsWith("FAST_") }
+        val used = db.dao().runs(run.roleId, run.day).filter { it.status != "REJECTED" && it.mode.startsWith("FAST_") == run.mode.startsWith("FAST_") }
         if (used.size >= dailyCalls || used.sumOf { (it.actualTokens ?: it.reservedTokens).toLong() } + run.reservedTokens > dailyTokens) return@withTransaction false
-        if (run.mode == "FAST_DAY" && used.any { it.mode == run.mode }) return@withTransaction false
+        require(run.purpose in setOf("SIMULATION", "DIAGNOSTIC"))
+        if (run.mode == "FAST_DAY" && run.purpose == "SIMULATION") {
+            if (run.retryOf == null) {
+                if (used.any { it.mode == run.mode && it.purpose == "SIMULATION" }) return@withTransaction false
+            } else {
+                val parent = db.dao().run(run.retryOf) ?: return@withTransaction false
+                if (!canRetry(parent, run.roleId, run.day, run.epoch, run.configVersion) ||
+                    used.any { it.retryOf == parent.id || (it.mode == "FAST_DAY" && it.purpose == "SIMULATION" && it.status == "COMPLETED") } ||
+                    run.privateInput != parent.privateInput) return@withTransaction false
+                if (parent.status == "RESERVED") db.dao().update(parent.copy(status = "FAILED", errorCode = "LEGACY_UNKNOWN",
+                    errorDetail = "用户显式选择一次恢复；旧版结果未知，原预留未释放。", finishedAt = System.currentTimeMillis()))
+            }
+        } else require(run.retryOf == null)
         db.dao().insert(run)
         true
     }
@@ -229,10 +273,12 @@ class LifeRepository(private val db: LifeDatabase) {
         jointThroughSequence: Long? = null, voiceText: String? = null): Boolean = db.withTransaction {
         require(actualTokens >= 0)
         val run = db.dao().run(runId) ?: return@withTransaction false
-        if (run.status != "RESERVED") return@withTransaction false
+        if (run.status !in setOf("RESERVED", "RUNNING", "RECEIVED")) return@withTransaction false
         var state = read(run.roleId)
         val valid = state.enabled && state.epoch == run.epoch && state.configVersion == run.configVersion
-        if (valid) {
+        if (run.purpose == "DIAGNOSTIC") require(events.isEmpty() && monthlySummary == null && opportunities.isEmpty() &&
+            evaluation == null && jointItems.isEmpty() && jointResults.isEmpty() && jointThroughSequence == null && voiceText == null)
+        if (valid && run.purpose != "DIAGNOSTIC") {
             if (voiceText != null) {
                 require(run.mode == "MAIN_ACTION" && voiceText.length in 1..2000)
                 val used = db.dao().allVoice().filter { it.roleId == run.roleId && it.day == run.day }.sumOf { it.reservedCharacters.toLong() }
@@ -275,20 +321,67 @@ class LifeRepository(private val db: LifeDatabase) {
                     if (it.id in accepted) it.copy(status = "ACCEPTED") else it
                 })
             }
-            if (run.mode == "FAST_DAY") state = state.copy(lastPlannedDay = run.day)
+            if (run.mode == "FAST_DAY" && run.purpose == "SIMULATION") state = state.copy(lastPlannedDay = run.day)
             if (monthlySummary != null) {
                 require(run.mode == "FAST_MONTH" && monthlySummary.length in 1..2000 && events.isEmpty())
                 state = state.copy(monthlySummary = monthlySummary)
             }
             events.forEach { event ->
                 if (event.sharedBackground && state.events.none { it.id == event.id })
-                    require(run.mode == "MAIN_ACTION" && state.configuration.sharedBackgroundEnabled && event.outcome == null)
+                    require(run.mode == "MAIN_ACTION" && state.configuration.sharedBackgroundEnabled &&
+                        state.configuration.sharedBackgroundCoLocated && event.outcome == null)
                 state = EventEngine.acceptPlannedEvent(state, run.epoch, run.configVersion, event)
             }
             write(state)
         }
-        db.dao().update(run.copy(actualTokens = actualTokens, status = if (valid) "COMPLETED" else "STALE"))
+        val knownUsage = if (run.status == "RECEIVED") run.actualTokens else actualTokens
+        db.dao().update(run.copy(actualTokens = knownUsage, finishedAt = System.currentTimeMillis(), status = if (valid) "COMPLETED" else "STALE"))
         valid
+    }
+
+    suspend fun startRun(id: String, modelId: String, modelName: String, providerId: String, inputBytes: Int, outputLimit: Int) = db.withTransaction {
+        val run = db.dao().run(id) ?: error("Unknown life run")
+        require(run.status == "RESERVED")
+        db.dao().update(run.copy(status = "RUNNING", startedAt = System.currentTimeMillis(), modelId = modelId,
+            modelName = modelName, providerId = providerId, inputBytes = inputBytes, outputLimit = outputLimit))
+    }
+    /** Persist known billing/response identity BEFORE any output schema/route validation. */
+    suspend fun receiveRun(id: String, requestId: String?, prompt: Int?, completion: Int?, responseId: String? = null, responseModel: String? = null) = db.withTransaction {
+        val run = db.dao().run(id) ?: error("Unknown life run")
+        require(run.status == "RUNNING")
+        require((prompt == null || prompt >= 0) && (completion == null || completion >= 0))
+        val actual = if (prompt != null && completion != null && prompt.toLong() + completion > 0)
+            (prompt.toLong() + completion).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() else null
+        db.dao().update(run.copy(status = "RECEIVED", requestId = requestId?.take(200), promptTokens = prompt,
+            completionTokens = completion, actualTokens = actual, responseId = responseId?.take(200), responseModel = responseModel?.take(200)))
+    }
+    suspend fun failRun(id: String, code: String, detail: String) = db.withTransaction {
+        require(code.matches(Regex("[A-Z_]{1,60}")) && detail.length <= 300)
+        val run = db.dao().run(id) ?: return@withTransaction
+        if (run.status !in setOf("RESERVED", "RUNNING", "RECEIVED")) return@withTransaction
+        db.dao().update(run.copy(status = "FAILED", finishedAt = System.currentTimeMillis(), errorCode = code, errorDetail = detail))
+    }
+    suspend fun rejectRun(run: LifeRun, code: String) = db.withTransaction {
+        require(code in setOf("CONFIG_INVALID", "BUDGET_OR_STATE_REJECTED"))
+        if (db.dao().run(run.id) == null) db.dao().insert(run.copy(status = "REJECTED", actualTokens = 0,
+            createdAt = System.currentTimeMillis(), finishedAt = System.currentTimeMillis(), errorCode = code,
+            errorDetail = "请求未发出；检查模型配置、预算或角色版本。此条不占用付费预算，不释放其他调用的预留。"))
+    }
+    /** Deterministic reconciliation only. Never release uncertain billing or replay a model request. */
+    suspend fun expireRuns(now: Long) = db.withTransaction {
+        db.dao().allRuns().filter { run ->
+            val started = run.startedAt ?: run.createdAt
+            val limit = if (run.status == "RECEIVED") 12 * 60000L else 3 * 60000L
+            started > 0 && run.status in setOf("RESERVED", "RUNNING", "RECEIVED") && now - started > limit
+        }.forEach { run -> db.dao().update(run.copy(status = "FAILED", finishedAt = now, errorCode = "INTERRUPTED_UNCERTAIN",
+            errorDetail = "超出等待期限，可能被系统中断；原结果和费用未确认，不自动重试，未知用量继续占用预留。")) }
+    }
+    private fun canRetry(run: LifeRun, role: String, day: String, epoch: Long, config: Long) =
+        run.roleId == role && run.day == day && run.epoch == epoch && run.configVersion == config &&
+            run.mode == "FAST_DAY" && run.purpose == "SIMULATION" && run.retryOf == null && run.privateInput.isNotBlank() &&
+            (run.status == "FAILED" || (run.status == "RESERVED" && run.createdAt == 0L))
+    suspend fun retrySource(id: String, role: String, day: String, epoch: Long, config: Long): LifeRun? = db.withTransaction {
+        db.dao().run(id)?.takeIf { canRetry(it, role, day, epoch, config) }
     }
 
     suspend fun claimVoice(id: String): Pair<LifeVoice, String>? = db.withTransaction {

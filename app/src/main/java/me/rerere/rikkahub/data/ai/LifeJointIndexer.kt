@@ -95,7 +95,7 @@ class LifeJointWorker(context: Context, params: WorkerParameters) : CoroutineWor
             val reserved = request.system.toByteArray().size + request.context.toByteArray().size + request.maxOutputTokens + 512
             val run = LifeRun("$role:${state.epoch}:FAST_JOINT:$key" + if (inputData.getBoolean("manual", false)) ":$id" else "", role, day, LifeMode.FAST_JOINT.name,
                 state.epoch, state.configVersion, reserved)
-            LifeModelGateway(GlobalContext.get().get<ProviderManager>(), repository, GlobalContext.get().get<UsageRecorder>())
+            LifeModelGateway(GlobalContext.get().get<ProviderManager>(org.koin.core.qualifier.named("lifeProviders")), repository, GlobalContext.get().get<UsageRecorder>())
                 .execute(settings, request, run, config.fastDailyCalls, config.fastDailyTokens) { output ->
                     val results = Json.decodeFromString<List<JointClassification>>(output.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim())
                     require(results.size == batch.size && results.map { it.candidateId }.toSet() == batch.map { it.id }.toSet())

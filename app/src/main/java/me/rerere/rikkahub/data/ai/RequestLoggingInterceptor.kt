@@ -8,6 +8,7 @@ import okio.Buffer
 
 class RequestLoggingInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
+        if (chain.request().header("X-Session-ID")?.startsWith("life:") == true) return chain.proceed(chain.request())
         if (!Logging.isRequestLoggingEnabled()) {
             return chain.proceed(chain.request())
         }
@@ -64,7 +65,7 @@ class RequestLoggingInterceptor : Interceptor {
 
     private fun okhttp3.Headers.toMap(): Map<String, String> {
         return names().associateWith { name ->
-            if (name.equals("Proxy-Authorization", ignoreCase = true)) {
+            if (name.lowercase() in setOf("proxy-authorization", "authorization", "x-api-key", "xi-api-key", "x-goog-api-key")) {
                 "██"
             } else {
                 get(name) ?: ""

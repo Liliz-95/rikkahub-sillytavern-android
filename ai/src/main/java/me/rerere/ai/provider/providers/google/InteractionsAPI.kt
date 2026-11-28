@@ -122,7 +122,7 @@ internal class InteractionsAPI(
         val requestBody = buildRequestBody(messages, params, stream = true)
         val request = buildRequest(providerSetting, params, requestBody)
 
-        logRequestBody(TAG, "streamText") { json.encodeToString(requestBody) }
+        logRequestBody(TAG, "streamText", params.sessionId?.startsWith("life:") == true) { json.encodeToString(requestBody) }
 
         val decoder = InteractionsStreamDecoder(fallbackModel = params.model.modelId)
 
@@ -163,7 +163,7 @@ internal class InteractionsAPI(
                         exception = Exception("Unknown error: ${response.code}")
                     }
                 } catch (e: Throwable) {
-                    Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
+                    if (params.sessionId?.startsWith("life:") != true) Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
                 } finally {
                     close(exception ?: Exception("Stream failed"))
                 }

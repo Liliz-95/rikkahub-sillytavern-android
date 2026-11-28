@@ -7,7 +7,9 @@ import java.util.concurrent.TimeUnit
 class LifeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val now = System.currentTimeMillis()
-        val states = LifeRepository(LifeDatabase.get(applicationContext)).advanceAll(now)
+        val repository = LifeRepository(LifeDatabase.get(applicationContext))
+        repository.expireRuns(now)
+        val states = repository.advanceAll(now)
         states.forEach { schedule(applicationContext, it, now) }
         return Result.success()
     }

@@ -57,7 +57,7 @@ object LifeRequests {
         val experience = if (mode == LifeMode.MAIN_ACTION || mode == LifeMode.MAIN_REFLECT) LifeExperience.context(state) +
             (if (mode == LifeMode.MAIN_ACTION) "\n已有共同事项（避免重复提出）：\n" + JointEngine.injection(state.joint, now) else "") else ""
         val shared = if (mode == LifeMode.MAIN_ACTION && state.configuration.sharedBackgroundEnabled)
-            "\n用户授权的虚拟共同背景范围：${state.configuration.sharedBackgroundScope}。仅可在此范围内形成模拟背景，不代表真实用户行为、同地位置或对任何新提议的同意。不增加唤醒。\n" else ""
+            "\n用户授权的虚拟共同背景范围：${state.configuration.sharedBackgroundScope}。虚构同地设定=${state.configuration.sharedBackgroundCoLocated}；未明确设为同地时禁止共同生活/同地活动。仅可在授权范围内形成模拟背景，不代表真实用户行为、位置或对任何新提议的同意。不增加唤醒。\n" else ""
         val critical = if (mode == LifeMode.MAIN_REFLECT) "当前UTC毫秒=$now；角色时区=${state.configuration.zoneId}\n" + experience +
             (if (selectedEvidence.isNotBlank()) "\n指定评价证据：\n$selectedEvidence" else "") else experience
         val remainder = shared + body + preferredWindows + (if (fastDetails.isNotBlank()) "\n仅快速规划可见的待发生安排详情：\n$fastDetails" else "") +

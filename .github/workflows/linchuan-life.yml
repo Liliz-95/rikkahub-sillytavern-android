@@ -49,7 +49,8 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon :life:testDebugUnitTest --stacktrace --console=plain
-          ./gradlew --no-daemon :app:testGithubDebugUnitTest --tests '*PendingRestoreTest' --tests '*AmapLifeServiceTest' --tests '*LifeBackupPolicyTest' --stacktrace --console=plain
+          ./gradlew --no-daemon :common:testDebugUnitTest --tests '*RequestCancellationTest' --stacktrace --console=plain
+          ./gradlew --no-daemon :app:testGithubDebugUnitTest --tests '*PendingRestoreTest' --tests '*AmapLifeServiceTest' --tests '*LifeBackupPolicyTest' --tests '*LifeWireIsolationTest' --stacktrace --console=plain
       - name: Compile app integration and persistence tests
         run: ./gradlew --no-daemon :life:assembleDebugAndroidTest --stacktrace --console=plain
       - name: Enable KVM
@@ -104,3 +105,4 @@ jobs:
             life/build/reports/androidTests/
             life/schemas/
             app/build/test-results/testGithubDebugUnitTest/
+            common/build/test-results/testDebugUnitTest/
