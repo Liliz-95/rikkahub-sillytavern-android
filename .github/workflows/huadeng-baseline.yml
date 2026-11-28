@@ -45,3 +45,8 @@ jobs:
             app/build/reports/lint-results-debug.html
             app/build/reports/lint-results-debug.xml
             app/build/reports/lint-results-debug.txt
+      - name: Require comparison reports
+        if: always()
+        run: |
+          test -f app/build/reports/lint-results-debug.xml
+          find app/build/test-results/testDebugUnitTest -name 'TEST-*.xml' | grep -q .
