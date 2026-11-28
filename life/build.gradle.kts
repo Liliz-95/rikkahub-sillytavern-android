@@ -6,7 +6,6 @@ plugins {
 
 android {
     namespace = "cn.linchuan.life"
-    sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
 }
 
 dependencies {

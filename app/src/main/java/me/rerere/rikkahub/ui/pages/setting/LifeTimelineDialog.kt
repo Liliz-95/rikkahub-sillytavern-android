@@ -27,11 +27,6 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
     var error by remember { mutableStateOf<String?>(null) }
     var retryParent by remember(selected) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
-        runCatching { repository.expireRuns(System.currentTimeMillis()) }
-        runCatching { repository.advanceAll(System.currentTimeMillis(), enqueueReflections = false) }
-            .onFailure { error = "时间线暂未更新，请稍后重试。" }
-    }
     val state = states.find { it.roleId == selected }
     val runFlow = remember(selected) { repository.runs(selected.orEmpty()) }
     val runs by runFlow.collectAsState(initial = emptyList())
