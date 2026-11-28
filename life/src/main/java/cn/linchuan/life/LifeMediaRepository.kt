@@ -38,7 +38,7 @@ class LifeMediaRepository(private val db: LifeDatabase) {
     private suspend fun put(w: LifeWebRecord)=dao.web(StoredLifeWeb(w.id,w.roleId,json.encodeToString(w)))
     fun visiblePhotos(role: String): Flow<List<LifePhoto>> = dao.observePhotos(role).map { rows -> db.withTransaction {
         val life=life(role) ?: return@withTransaction emptyList()
-        rows.map { json.decodeFromString<LifePhoto>(it.payload) }.filter { p -> life.events.any { it.id==p.eventId && it.status==EventStatus.COMPLETED } && p.status!="CANDIDATE" }.sortedByDescending { it.simulatedAt }
+        rows.map { json.decodeFromString<LifePhoto>(it.payload) }.filter { p -> life.events.any { it.id==p.eventId && it.status==EventStatus.COMPLETED } && p.status!="CANDIDATE" && p.errorCode!="NATIVE_PROBABILITY" }.sortedByDescending { it.simulatedAt }
     } }
     fun browser(role: String)=dao.observeWeb(role).map { rows -> rows.map { json.decodeFromString<LifeWebRecord>(it.payload) }.sortedByDescending { it.createdAt } }
     private suspend fun life(role: String)=db.dao().state(role)?.let { json.decodeFromString<LifeState>(it.payload) }
@@ -46,7 +46,7 @@ class LifeMediaRepository(private val db: LifeDatabase) {
     suspend fun candidates(state: LifeState,events: List<LifeEvent>,seed: Long,now: Long): List<LifePhoto> = db.withTransaction {
         if(!state.configuration.media.enabled) return@withTransaction emptyList()
         val existing=photos().filter { it.roleId==state.roleId }
-        events.filter { it.category=="ACTIVITY" }.forEach { e ->
+        events.filter { it.category=="ACTIVITY" && it.endsAt>=now-86400000L && it.startsAt<=now+8L*86400000 }.forEach { e ->
             val category=LifeMediaPolicy.category(e)
             val key=e.chainId ?: e.id
             val id=state.roleId+":auto-photo:"+key
@@ -57,7 +57,7 @@ class LifeMediaRepository(private val db: LifeDatabase) {
                     errorCode=if(draw<=probability)null else "NATIVE_PROBABILITY",simulatedAt=e.endsAt,placeId=e.placeId,tripId=e.chainId))
             }
         }
-        photos().filter { p -> p.roleId==state.roleId && p.epoch==state.epoch && p.status=="CANDIDATE" }
+        photos().filter { p -> p.roleId==state.roleId && p.epoch==state.epoch && p.status=="CANDIDATE" && events.any { it.id==p.eventId && it.endsAt>=now-86400000L } }.take(16)
     }
     suspend fun submit(state: LifeState,runId: String,seed: Long,decisions: List<LifePhotoDecision>,searches: List<LifeWebIntent>,mode: String,now: Long) = db.withTransaction {
         require(decisions.size<=8 && searches.size<=2)
@@ -72,7 +72,7 @@ class LifeMediaRepository(private val db: LifeDatabase) {
                 require(mode=="MAIN_ACTION")
                 require(e.status==EventStatus.COMPLETED && e.endsAt<=now)
                 val id=state.roleId+":main-photo:"+(e.chainId ?: e.id)
-                if(photos().none { it.id==id || it.roleId==state.roleId && it.eventId==e.id && it.status in setOf("PLANNED","FETCHING","SAVED") })
+                if(photos().none { it.id==id || it.roleId==state.roleId && (it.eventId==e.id || e.chainId!=null && it.tripId==e.chainId) && it.status in setOf("PLANNED","FETCHING","SAVED") })
                     put(LifePhoto(id,state.roleId,e.id,state.epoch,0,LifeMediaPolicy.category(e),now,status="PLANNED",source="MAIN",query=d.query,caption=d.caption,simulatedAt=e.endsAt,placeId=e.placeId,tripId=e.chainId))
             } else {
                 require(mode=="FAST_DAY")
@@ -104,20 +104,28 @@ class LifeMediaRepository(private val db: LifeDatabase) {
                 }
             }
         }
-        web().filter { it.status=="FETCHING" && now-it.createdAt>120000 }.forEach { put(it.copy(status="FAILED",errorCode="INTERRUPTED_UNCERTAIN")) }
+        web().filter { it.status=="FETCHING" && now-(it.startedAt ?: it.createdAt)>120000 }.forEach { put(it.copy(status="FAILED",errorCode="INTERRUPTED_UNCERTAIN")) }
     }
     suspend fun claimPhoto(id: String,now: Long): LifePhoto? = db.withTransaction {
         val p=photos().find { it.id==id } ?: return@withTransaction null
         val s=life(p.roleId) ?: return@withTransaction null
         if(!LifeMediaPolicy.eligible(s,p,now)) return@withTransaction null
-        if(now-p.simulatedAt>86400000) { put(p.copy(status="SKIPPED",errorCode="EXPIRED_NO_CATCHUP"));return@withTransaction null }
+        if(now-(if(p.source=="MAIN")p.createdAt else p.simulatedAt)>86400000) { put(p.copy(status="SKIPPED",errorCode="EXPIRED_NO_CATCHUP"));return@withTransaction null }
         p.copy(status="FETCHING",fetchedAt=now).also { put(it) }
+    }
+    suspend fun activePhoto(id: String,now: Long): Boolean = db.withTransaction {
+        val p=photos().find { it.id==id && it.status=="FETCHING" } ?: return@withTransaction false
+        val s=life(p.roleId) ?: return@withTransaction false
+        LifeMediaPolicy.eligible(s,p.copy(status="PLANNED"),now) && s.events.any { it.id==p.eventId && it.endsAt==p.simulatedAt }
     }
     suspend fun finishPhoto(value: LifePhoto): Boolean = db.withTransaction {
         val old=photos().find { it.id==value.id } ?: return@withTransaction false
         val s=life(value.roleId) ?: return@withTransaction false
-        if(old.status!="FETCHING" || !s.enabled || s.epoch!=value.epoch || !s.configuration.media.enabled) return@withTransaction false
+        if(old.status!="FETCHING" || !s.enabled || s.epoch!=value.epoch || !s.configuration.media.enabled ||
+            s.events.none { it.id==value.eventId && it.status==EventStatus.COMPLETED && it.endsAt==value.simulatedAt }) return@withTransaction false
         require(value.status in setOf("SAVED","SKIPPED","FAILED"))
+        if(value.status=="SAVED")require(value.hash?.matches(Regex("[a-f0-9]{64}"))==true && value.fileName==value.hash+".image" &&
+            value.license?.isNotBlank()==true && value.originalPage?.let { LifeMediaPolicy.publicUrl(it) }==true && value.imageUrl?.let { LifeMediaPolicy.publicUrl(it) }==true)
         put(value);true
     }
     /** Reservation and cache lookup are atomic; failure/unknown usage never releases a paid request. */
@@ -128,21 +136,22 @@ class LifeMediaRepository(private val db: LifeDatabase) {
         if(old!=null && old.status!="PLANNED") return@withTransaction old.takeIf { it.status=="CACHED" }
         val key=LifeMediaPolicy.cacheKey(request.query,request.kind,service,config)
         val records=web()
-        val cached=records.findLast { it.roleId==request.roleId && it.status=="COMPLETED" && it.cacheKey==key && now-it.createdAt in 0..config.cacheHours*3600000L }
+        val cached=records.findLast { config.cacheHours>0 && it.roleId==request.roleId && it.status=="COMPLETED" && it.cacheKey==key && now-it.createdAt in 0..config.cacheHours*3600000L }
         if(cached!=null) return@withTransaction request.copy(status="CACHED",cacheKey=key,reservedCredits=0,actualCredits=0,provider=service,results=cached.results,images=cached.images,cachedFrom=cached.id).also { put(it) }
+        val chargeDay=Instant.ofEpochMilli(now).atZone(ZoneId.of(s.configuration.zoneId)).toLocalDate().toString()
         val charged=records.filter { it.roleId==request.roleId && it.status in setOf("FETCHING","COMPLETED","FAILED") }
-        val daily=charged.filter { it.day==request.day };val monthly=charged.filter { it.day.take(7)==request.day.take(7) }
+        val daily=charged.filter { it.day==chargeDay };val monthly=charged.filter { it.day.take(7)==chargeDay.take(7) }
         if(daily.size>=config.dailyQueries || monthly.size>=config.monthlyQueries || daily.sumOf { (it.actualCredits ?: it.reservedCredits).toLong() }+1>config.dailyCredits || monthly.sumOf { (it.actualCredits ?: it.reservedCredits).toLong() }+1>config.monthlyCredits) {
             put(request.copy(status="SKIPPED",errorCode="BUDGET_EXHAUSTED"));return@withTransaction null
         }
-        request.copy(status="FETCHING",provider=service,cacheKey=key).also { put(it) }
+        request.copy(status="FETCHING",provider=service,cacheKey=key,day=chargeDay,startedAt=now).also { put(it) }
     }
     suspend fun finishWeb(record: LifeWebRecord): Boolean = db.withTransaction {
         val old=web().find { it.id==record.id } ?: return@withTransaction false
         val s=life(record.roleId) ?: return@withTransaction false
         if(old.status!="FETCHING" || old.epoch!=record.epoch) return@withTransaction false
-        val valid=(s.enabled || record.kind=="TEST") && s.epoch==record.epoch && s.configuration.media.enabled
-        put(if(valid)record else record.copy(status="FAILED",errorCode="STALE_CALLBACK",results=emptyList(),images=emptyList()))
+        val valid=(s.enabled || record.kind.startsWith("TEST")) && s.epoch==record.epoch && s.configuration.media.enabled
+        put(if(valid)record.copy(finishedAt=System.currentTimeMillis()) else record.copy(status="FAILED",errorCode="STALE_CALLBACK",results=emptyList(),images=emptyList()))
         valid
     }
     suspend fun cancelPending(id: String,reason: String) = db.withTransaction {
@@ -166,7 +175,7 @@ class LifeMediaRepository(private val db: LifeDatabase) {
         photos.forEach { p ->
             require(p.roleId in roles)
             val name=p.fileName?.takeIf { it.matches(Regex("[a-f0-9]{64}\\.image")) }
-            val valid=name!=null && files!=null && java.io.File(files,name).let { f -> f.isFile && f.length() in 1..10485760 && p.hash==LifeMediaPolicy.hashBytes(f.readBytes()) }
+            val valid=name!=null && files!=null && java.io.File(files,name).let { f -> f.isFile && f.length() in 1L..10485760L && p.hash==LifeMediaPolicy.hashBytes(f.readBytes()) }
             put(p.copy(fileName=if(valid)name else null,status=if(valid)"SAVED" else "SKIPPED",errorCode=if(valid)null else "RESTORED_NO_ASSET"))
         }
         web.forEach { w -> require(w.roleId in roles);put(if(w.status in setOf("FETCHING","PLANNED"))w.copy(status="FAILED",errorCode="RESTORED_UNCERTAIN") else w) }

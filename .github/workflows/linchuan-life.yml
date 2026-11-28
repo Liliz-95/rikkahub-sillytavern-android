@@ -123,3 +123,4 @@ jobs:
             life/schemas/
             app/build/test-results/testGithubDebugUnitTest/
             common/build/test-results/testDebugUnitTest/
+            search/build/test-results/testDebugUnitTest/

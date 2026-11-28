@@ -22,12 +22,12 @@ class LifeMediaProcessor(private val context: Context) {
         .let { list -> if(id.isBlank())list.firstOrNull() else list.find { it.id.toString()==id } }
     suspend fun query(state: LifeState,intent: LifeWebRecord,settings: Settings,diagnostic: Boolean=false): LifeWebRecord? {
         val config=state.configuration.media
-        val selected=service(settings,if(intent.kind=="IMAGE")config.imageServiceId else config.webServiceId) ?: return null
+        val selected=service(settings,if(intent.kind in setOf("IMAGE","TEST_IMAGE"))config.imageServiceId else config.webServiceId) ?: return null
         if(selected.apiKey.isBlank())return null
         val request=repository.reserve(intent,config,"Tavily:"+selected.id,System.currentTimeMillis(),diagnostic) ?: return null
         if(request.status=="CACHED")return request
         val completed=try {
-            val result=withTimeout(config.timeoutSeconds*1000L) { BackgroundTavily.search(request.query,selected,config.baseUrl,intent.kind=="IMAGE",config.language,config.country,config.safeSearch,config.timeoutSeconds) }
+            val result=withTimeout(config.timeoutSeconds*1000L) { BackgroundTavily.search(request.query,selected,if(intent.kind in setOf("IMAGE","TEST_IMAGE"))config.imageBaseUrl.ifBlank { config.baseUrl } else config.baseUrl,intent.kind in setOf("IMAGE","TEST_IMAGE"),config.language,config.country,config.safeSearch,config.timeoutSeconds) }
             request.copy(status="COMPLETED",requestId=result.requestId,actualCredits=result.credits,
                 results=result.sources.map { LifeWebSource(it.title,it.url,it.summary) },images=result.images.map { LifeImageSource(it.url,it.originalPage,"Tavily") })
         } catch(cancelled: CancellationException) {
@@ -36,15 +36,14 @@ class LifeMediaProcessor(private val context: Context) {
             val http=Regex("SEARCH_HTTP_([0-9]{3})").find(e.message.orEmpty())?.groupValues?.get(1)
             request.copy(status="FAILED",errorCode=if(http!=null)"PROVIDER_HTTP_"+http else "NETWORK_OR_RESPONSE_UNCERTAIN")
         }
-        repository.finishWeb(completed)
-        return completed
+        return if(repository.finishWeb(completed))completed else null
     }
-    suspend fun test(role: String): String {
+    suspend fun test(role: String,images: Boolean=false): String {
         val state=LifeRepository(db).states.first().firstOrNull { it.roleId==role } ?: return "先配置此角色的生活服务。"
         val now=System.currentTimeMillis();val day=Instant.ofEpochMilli(now).atZone(ZoneId.of(state.configuration.zoneId)).toLocalDate().toString()
         val settings=GlobalContext.get().get<SettingsStore>().settingsFlow.first()
-        val result=query(state,LifeWebRecord("test:"+role+":"+now,role,state.epoch,"public museum exhibition","TEST",null,now,day),settings,true)
-        return result?.let { it.status+" · "+(it.errorCode ?: "返回 "+it.results.size+" 条真实来源；占用同一搜索预算") } ?: "服务未配置、未启用或预算不足；没有发送请求。"
+        val result=query(state,LifeWebRecord("test:"+role+":"+now,role,state.epoch,"public museum exhibition",if(images)"TEST_IMAGE" else "TEST",null,now,day),settings,true)
+        return result?.let { it.status+" · "+(it.errorCode ?: "返回 "+it.results.size+" 条真实来源、"+it.images.size+" 个有出处图片链接；占用同一搜索预算") } ?: "服务未配置、未启用或预算不足；没有发送请求。"
     }
     suspend fun process(states: List<LifeState>,now: Long) {
         repository.advance(states,now)
@@ -81,7 +80,7 @@ class LifeMediaProcessor(private val context: Context) {
                 if(reserved!=null) {
                     if(reserved.status=="CACHED")images=reserved.images else {
                         try {
-                            images=amap.photos(photo.placeId).filter { LifeMediaPolicy.publicUrl(it) }.map { LifeImageSource(it,"https://www.amap.com/detail/"+photo.placeId,"Amap",config.amapPhotoRights,"高德POI地点资料图") }
+                            images=amap.photos(requireNotNull(photo.placeId)).filter { LifeMediaPolicy.publicUrl(it) }.map { LifeImageSource(it,"https://www.amap.com/detail/"+photo.placeId,"Amap",config.amapPhotoRights,"高德POI地点资料图") }
                             repository.finishWeb(reserved.copy(status="COMPLETED",images=images,actualCredits=0))
                         } catch(cancelled: CancellationException) { repository.finishWeb(reserved.copy(status="FAILED",errorCode="CANCELLED_UNCERTAIN"));throw cancelled }
                         catch(_: Exception) { repository.finishWeb(reserved.copy(status="FAILED",errorCode="AMAP_REQUEST_FAILED")) }
@@ -99,6 +98,7 @@ class LifeMediaProcessor(private val context: Context) {
             ?: return photo.copy(status="SKIPPED",errorCode=if(images.isEmpty())"NO_SOURCED_IMAGE" else "LICENSE_UNKNOWN",
                 originalPage=images.firstOrNull()?.originalPage,provider=images.firstOrNull()?.provider)
         val license=source.license ?: config.authorizedImageHosts.getValue(java.net.URI(source.url).host)
+        if(!repository.activePhoto(photo.id,System.currentTimeMillis()))return photo.copy(status="SKIPPED",errorCode="STALE_CALLBACK")
         return withContext(Dispatchers.IO) {
             var mime: String? = null
             val bytes=BackgroundPublicNetwork.client(config.timeoutSeconds).newCall(Request.Builder().url(source.url).build()).execute().use { response ->

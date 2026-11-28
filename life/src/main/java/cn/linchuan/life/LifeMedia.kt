@@ -9,7 +9,7 @@ import java.time.ZoneId
 @Serializable
 data class LifeMediaConfiguration(
     val enabled: Boolean = false, val webServiceId: String = "", val imageServiceId: String = "",
-    val baseUrl: String = "https://api.tavily.com", val dailyQueries: Int = 3, val monthlyQueries: Int = 60,
+    val baseUrl: String = "https://api.tavily.com", val imageBaseUrl: String = "", val dailyQueries: Int = 3, val monthlyQueries: Int = 60,
     val dailyCredits: Int = 3, val monthlyCredits: Int = 60, val timeoutSeconds: Int = 20,
     val language: String = "zh", val country: String = "", val safeSearch: Boolean = true,
     val cacheHours: Int = 24, val maxImageBytes: Int = 5242880,
@@ -23,6 +23,7 @@ data class LifeMediaConfiguration(
         require(language.matches(Regex("[a-z-]{2,12}")) && country.length<=50)
         require(probabilities.size<=20 && probabilities.values.all { it in 0..100 })
         require(authorizedImageHosts.size<=30 && authorizedImageHosts.all { (h,v) -> h.matches(Regex("[a-z0-9.-]+")) && v.length in 10..500 })
+        require(imageBaseUrl.isBlank() || LifeMediaPolicy.publicUrl(imageBaseUrl) && URI(imageBaseUrl).rawQuery==null && URI(imageBaseUrl).fragment==null)
         require(amapPhotoRights.length<=500 && LifeMediaPolicy.publicUrl(baseUrl) && URI(baseUrl).rawQuery==null && URI(baseUrl).fragment==null)
     }
 }
@@ -42,6 +43,7 @@ data class LifePhoto(val id: String,val roleId: String,val eventId: String,val e
 @Serializable
 data class LifeWebRecord(val id: String,val roleId: String,val epoch: Long,val query: String,val kind: String,
     val eventId: String?,val createdAt: Long,val day: String,val status: String = "PLANNED",
+    val startedAt: Long? = null,val finishedAt: Long? = null,
     val cacheKey: String = "",val reservedCredits: Int = 1,val actualCredits: Int? = null,
     val provider: String = "",val requestId: String? = null,val results: List<LifeWebSource> = emptyList(),
     val images: List<LifeImageSource> = emptyList(),val errorCode: String? = null,val cachedFrom: String? = null)
@@ -74,5 +76,5 @@ object LifeMediaPolicy {
         Instant.ofEpochMilli(photo.simulatedAt).atZone(ZoneId.of(zone)).toLocalDate().toString().take(7),
         photo.category,photo.tripId?.let { "行程:"+it },photo.placeId?.let { "地点:"+it })
     fun cacheKey(query: String,kind: String,service: String,config: LifeMediaConfiguration) = hash(
-        query.trim().lowercase(java.util.Locale.ROOT)+":"+kind+":"+service+":"+config.baseUrl+":"+config.language+":"+config.country+":"+config.safeSearch)
+        query.trim().lowercase(java.util.Locale.ROOT)+":"+kind+":"+service+":"+(if(kind in setOf("IMAGE","TEST_IMAGE"))config.imageBaseUrl.ifBlank { config.baseUrl } else config.baseUrl)+":"+config.language+":"+config.country+":"+config.safeSearch)
 }

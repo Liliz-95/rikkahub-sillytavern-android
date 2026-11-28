@@ -5,6 +5,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 object LifeImageFiles {
+    @Synchronized
     fun save(root: File,bytes: ByteArray,mime: String?,limit: Int): Pair<String,String> {
         require(mime in setOf("image/jpeg","image/png","image/webp") && bytes.size in 1..limit)
         val options=BitmapFactory.Options().apply { inJustDecodeBounds=true }

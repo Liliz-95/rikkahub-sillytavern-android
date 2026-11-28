@@ -19,7 +19,7 @@ data class LifeRoute(val distanceMeters: Long, val durationSeconds: Long, val fe
 /** Official Web API only. No GPS permission, arbitrary URL, model-visible key or implicit network calls. */
 class AmapLifeService(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("linchuan_amap_private", Context.MODE_PRIVATE)
-    private val http = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS)
+    private val http = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).retryOnConnectionFailure(false)
         .followRedirects(false).followSslRedirects(false).build()
     fun configured(): Boolean = preferences.contains("key")
     fun configure(key: String, dailyLimit: Int = 200, monthlyLimit: Int = 3000) {

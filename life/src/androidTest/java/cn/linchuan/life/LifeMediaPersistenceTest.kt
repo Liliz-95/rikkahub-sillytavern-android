@@ -52,7 +52,7 @@ class LifeMediaPersistenceTest {
 
     private val context get()=InstrumentationRegistry.getInstrumentation().targetContext
     private val config=LifeMediaConfiguration(enabled=true,probabilities=mapOf("EXHIBITION" to 100))
-    private fun state()=LifeState("role",enabled=true,configuration=LifeConfiguration(media=config),events=listOf(
+    private fun state()=LifeState("role",enabled=true,configuration=LifeConfiguration(media=config,zoneId="UTC"),events=listOf(
         LifeEvent("event","role","兴趣活动",1000,2000,photoCategory="EXHIBITION",outcome=HiddenOutcome(1,OutcomeLevel.VERY_BAD,"hidden",0))))
     @Test fun candidatesSurviveReopenAndOnlyCompletedEventCanFetchOnce() = runBlocking {
         val file=File(context.cacheDir,"life-media-reopen.db");file.delete()
@@ -154,5 +154,44 @@ class LifeMediaPersistenceTest {
             assertThrows(IllegalArgumentException::class.java) { LifeImageFiles.save(root,"not image".toByteArray(),"image/png",10240) }
             assertThrows(IllegalArgumentException::class.java) { LifeImageFiles.save(root,bytes,"image/png",1) }
         } finally { File(root,first.first).delete();root.delete() }
+    }
+
+    @Test fun deferredDispatchChargesCurrentDayAndAbortStopsImageContinuation() = runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,LifeDatabase::class.java).build()
+        try {
+            val repo=LifeRepository(db);val original=state();repo.change("role") { original };val media=LifeMediaRepository(db)
+            val now=java.time.Instant.parse("2026-11-29T00:00:00Z").toEpochMilli()
+            val one=config.copy(dailyQueries=1)
+            val dispatched=media.reserve(LifeWebRecord("delayed","role",0,"public museum","WEB",null,now-86400000,"2026-11-28"),one,"native",now)!!
+            assertEquals("2026-11-29",dispatched.day)
+            assertEquals(now,dispatched.startedAt)
+            assertNull(media.reserve(dispatched.copy(id="next",day="2026-11-28",query="public exhibition"),one,"native",now))
+            media.advance(listOf(original),now+1000)
+            assertEquals("FETCHING",media.web().first { it.id=="delayed" }.status)
+            val completed=original.copy(events=original.events.map { it.copy(status=EventStatus.COMPLETED) })
+            repo.change("role") { completed }
+            val p=media.candidates(completed,completed.events,2,3000).single()
+            media.submit(completed,"fast",2,listOf(LifePhotoDecision(eventId="event",keep=true,query="public museum")),emptyList(),"FAST_DAY",3000)
+            media.claimPhoto(p.id,3000)!!
+            assertTrue(media.activePhoto(p.id,3000))
+            repo.change("role") { it.copy(enabled=false,epoch=1) }
+            assertFalse(media.activePhoto(p.id,3000))
+        } finally { db.close() }
+    }
+
+    @Test fun mainCanRememberOlderCompletedEventsWithoutAutomaticBackfill() = runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(context,LifeDatabase::class.java).build()
+        try {
+            val repo=LifeRepository(db);val old=state().copy(events=state().events.map { it.copy(status=EventStatus.COMPLETED) })
+            repo.change("role") { old };val media=LifeMediaRepository(db);val now=3*86400000L
+            assertTrue(media.candidates(old,old.events,1,now).isEmpty())
+            assertTrue(media.photos().isEmpty())
+            media.submit(old,"main",1,listOf(LifePhotoDecision(eventId="event",query="public museum",caption="回顾展览",source="MAIN")),emptyList(),"MAIN_ACTION",now)
+            val p=media.photos().single()
+            assertEquals("MAIN",p.source)
+            assertNotNull(media.claimPhoto(p.id,now))
+            media.submit(old,"another",2,listOf(LifePhotoDecision(eventId="event",query="public museum",source="MAIN")),emptyList(),"MAIN_ACTION",now)
+            assertEquals(1,media.photos().size)
+        } finally { db.close() }
     }
 }

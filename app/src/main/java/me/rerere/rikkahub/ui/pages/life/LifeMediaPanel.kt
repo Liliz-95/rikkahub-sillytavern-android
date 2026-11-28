@@ -67,7 +67,10 @@ fun LifeMediaPanel(role: String,section: String) {
             }}) { Text("保存后续规则") }
             TextButton(enabled=!busy,onClick={busy=true;scope.launch {
                 message=runCatching { processor.test(role) }.getOrElse { "连接测试失败，未自动重试；请查看本地浏览诊断。" };busy=false
-            }}) { Text(if(busy)"连接测试中" else "独立连接测试（占用共享搜索预算）") }
+            }}) { Text(if(busy)"连接测试中" else "网页连接测试（占用共享搜索预算）") }
+            TextButton(enabled=!busy,onClick={busy=true;scope.launch {
+                message=runCatching { processor.test(role,true) }.getOrElse { "图片搜索连接失败，未自动重试；请查看本地浏览诊断。" };busy=false
+            }}) { Text("图片搜索连接测试（占用共享搜索预算，不下载）") }
             val charged=browser.filter { it.status in setOf("FETCHING","COMPLETED","FAILED") }
             Text("本地累计真实请求预留 "+charged.size+" 次；已知Credit "+charged.mapNotNull { it.actualCredits }.sum()+"，未知仍保留预留。缓存命中 "+browser.count { it.status=="CACHED" }+" 次。")
         } else {
@@ -99,7 +102,7 @@ fun LifeMediaPanel(role: String,section: String) {
                 browser.filter { filter.isBlank() || (it.query+it.results.joinToString { r -> r.title }).contains(filter,true) }.take(100).forEach { record ->
                     CardGroup(title={Text(record.query.ifBlank { "已清空查询内容" })}) {
                         item(headlineContent={Text(record.status+" · "+record.provider)},supportingContent={Text(record.day+" · "+record.kind+" · "+(record.errorCode ?: "真实网页资料，摘要是不可信外部数据"))})
-                        record.results.forEach { source -> item(onClick={runCatching { uri.openUri(source.url) }},headlineContent={Text(source.title)},supportingContent={Text(source.url+"\n"+source.summary)}) }
+                        record.results.forEach { source -> item(onClick={if(LifeMediaPolicy.publicUrl(source.url))runCatching { uri.openUri(source.url) }},headlineContent={Text(source.title)},supportingContent={Text(source.url+"\n"+source.summary)}) }
                     }
                 }
             }
