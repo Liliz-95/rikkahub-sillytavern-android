@@ -8,7 +8,11 @@
 - V1.3 精简须同时检查 UI、工具、提示词和后台任务；保留旧数据读取与迁移，禁止直接删除数据库表。
 - 语音采用 `docs/spec-v1.4-voice-mailbox.md` 的独立信箱；只在既有 MAIN_ACTION 中生成，不向前台自动注入或注册语音工具，不使用待发送消息池。
 - 搜索、生图、视觉参考图库按 `docs/spec-v1.5-image-services.md` 路由；复用 Tavily/高德/`mediagen`，参考图仅在授权的后台生图任务中按需选择。
+- 首版范围以 `docs/spec-v1.6-album-scope.md` 为准：相册只做高德/Tavily 网络图本地收藏；AI 生图与参考图库延后，不能作为首版验收门槛。
 - API 密钥、签名私钥、个人地址和记录不得提交。正式 APK 必须用长期自有签名；调试签名只供测试。
+- GitHub 操作只用本地 Git、`gh` CLI 或 GitHub 集成，不用浏览器；连续失败两次后记录原因并换非浏览器方案。
+- 按 `docs/quality-baseline.md` 比较同提交上游单测/Lint；只将已确认低风险历史项纳入固定 Lint baseline，新增问题和数据/权限风险必须修复。
+- 备份范围与测试路径见 `docs/backup-migration-audit.md`；真实私人备份只由用户在测试 APK 上做真机验收，禁止上传公共 CI。
 
 ## Project Overview
 
