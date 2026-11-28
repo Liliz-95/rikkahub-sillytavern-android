@@ -10,7 +10,7 @@
   <string name="about_page_version">버전</string>
   <string name="about_page_website">웹사이트</string>
   <string name="add">추가</string>
-  <string name="app_name">Lantern</string>
+  <string name="app_name">临川</string>
   <string name="asr_button_content_description">음성 인식</string>
   <string name="asr_button_stop">중지</string>
   <string name="asr_step_hotwords_placeholder">핫워드1, 핫워드2, 핫워드3</string>

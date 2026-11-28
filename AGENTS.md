@@ -1,5 +1,13 @@
 # Repository Guidelines
 
+## 临川增量开发约束
+- 以 `docs/spec-v1.3-addendum.md` 和 `docs/acceptance.md` 为临川需求入口；保留本文件其余上游架构约束。
+- 先记录上游基线，再按 M0–M4 实施；每阶段提交前运行对应构建、测试、迁移检查并记录证据。未通过不得宣称完成。
+- 复用聊天、Provider、Room、WorkManager、插件、MCP、角色卡、世界书、记忆、备份。虚拟生活独立于真实设备和身体记录，默认关闭。
+- 前台不注册虚拟生活写工具；后台按模式限定上下文和工具，隐藏结果在事件结束前不得进入主模型。
+- V1.3 精简须同时检查 UI、工具、提示词和后台任务；保留旧数据读取与迁移，禁止直接删除数据库表。
+- API 密钥、签名私钥、个人地址和记录不得提交。正式 APK 必须用长期自有签名；调试签名只供测试。
+
 ## Project Overview
 
 RikkaHub is a native Android LLM chat client that supports switching between different AI providers

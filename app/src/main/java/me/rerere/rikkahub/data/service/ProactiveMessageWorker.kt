@@ -54,6 +54,10 @@ class ProactiveMessageWorker(
          * 会让界面显示的时间与实际触发对不上。
          */
         fun scheduleNext(context: Context, setting: ProactiveMessageSetting) {
+            if (!LinchuanLegacyFeaturePolicy.proactiveMessagesEnabled) {
+                cancel(context)
+                return
+            }
             if (!setting.enabled) {
                 cancel(context)
                 return
@@ -84,6 +88,7 @@ class ProactiveMessageWorker(
          * 用独立的 work name，避免把已排好的下一次延迟任务顶掉。
          */
         fun runOnce(context: Context) {
+            if (!LinchuanLegacyFeaturePolicy.proactiveMessagesEnabled) return
             val request = OneTimeWorkRequestBuilder<ProactiveMessageWorker>().build()
             WorkManager.getInstance(context)
                 .enqueueUniqueWork(ONESHOT_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
@@ -111,6 +116,7 @@ class ProactiveMessageWorker(
     }
 
     override suspend fun doWork(): Result {
+        if (!LinchuanLegacyFeaturePolicy.proactiveMessagesEnabled) return Result.success()
         Log.d(TAG, "ProactiveMessageWorker triggered")
 
         val settingsStore = GlobalContext.get().get<SettingsStore>()

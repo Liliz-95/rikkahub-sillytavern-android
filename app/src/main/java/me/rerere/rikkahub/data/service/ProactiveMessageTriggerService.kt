@@ -129,6 +129,7 @@ class ProactiveMessageRunner(
      * 有并发生成、无模型等）。跳过也要算成功——不是错误。
      */
     suspend fun run(): Boolean {
+        if (!LinchuanLegacyFeaturePolicy.proactiveMessagesEnabled) return false
         var conversationId: Uuid? = null
         var reachedGeneration = false
         localNodes = emptyList()

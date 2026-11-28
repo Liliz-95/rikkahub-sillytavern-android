@@ -78,6 +78,10 @@ class ProactiveMessageService : KoinComponent {
         }
 
         fun scheduleNext(context: Context, setting: ProactiveMessageSetting) {
+            if (!LinchuanLegacyFeaturePolicy.proactiveMessagesEnabled) {
+                cancel(context)
+                return
+            }
             if (!setting.enabled) {
                 cancel(context)
                 return
@@ -250,6 +254,7 @@ class ProactiveMessageService : KoinComponent {
          * 用户看到的下次时间会莫名跳变。
          */
         fun triggerNow(context: Context, setting: ProactiveMessageSetting) {
+            if (!LinchuanLegacyFeaturePolicy.proactiveMessagesEnabled) return
             // 走 WorkManager 而不是前台服务。
             //
             // 原来这里是 startForegroundService，在 targetSdk 31+ 的
@@ -333,6 +338,10 @@ class ProactiveMessageService : KoinComponent {
  */
 class ProactiveMessageReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (!LinchuanLegacyFeaturePolicy.proactiveMessagesEnabled) {
+            ProactiveMessageService.cancel(context)
+            return
+        }
         when (intent.action) {
             ProactiveMessageService.ACTION_PROACTIVE_MESSAGE -> {
                 // 交棒给 WorkManager，不直接起前台服务。

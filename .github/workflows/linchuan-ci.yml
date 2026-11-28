@@ -1,0 +1,44 @@
+name: Linchuan test APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [linchuan]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: ./.github/actions/setup-android-native
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check database schema and migrations
+        run: |
+          python tools/generate_db_schema.py --check
+          python tools/verify_db_migrations.py
+      - name: Unit tests and debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug -x :web:buildWebUi --stacktrace
+      - name: Android lint
+        run: ./gradlew :app:lintDebug -x :web:buildWebUi --stacktrace
+      - name: SHA-256
+        run: sha256sum app/build/outputs/apk/debug/*.apk > app/build/outputs/apk/debug/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linchuan-debug-apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/debug/SHA256SUMS

@@ -80,12 +80,6 @@ fun SettingTavernPage() {
                         supportingContent = { Text(stringResource(R.string.setting_page_authors_note_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_page_authors_note)) },
                     )
-                    item(
-                        onClick = { navController.navigate(Screen.GroupChatList) },
-                        leadingContent = { CardGroupIcon(HugeIcons.MessageMultiple01) },
-                        supportingContent = { Text(stringResource(R.string.setting_page_group_chat_desc)) },
-                        headlineContent = { Text(stringResource(R.string.setting_page_group_chat)) },
-                    )
                 }
             }
 
@@ -139,12 +133,6 @@ fun SettingTavernPage() {
                         leadingContent = { CardGroupIcon(HugeIcons.Package) },
                         supportingContent = { Text(stringResource(R.string.setting_page_extensions_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_page_extensions)) },
-                    )
-                    item(
-                        onClick = { navController.navigate(Screen.SettingProactiveMessage) },
-                        leadingContent = { CardGroupIcon(HugeIcons.AlarmClock) },
-                        supportingContent = { Text(stringResource(R.string.setting_page_proactive_message_desc)) },
-                        headlineContent = { Text(stringResource(R.string.setting_page_proactive_message)) },
                     )
                 }
             }

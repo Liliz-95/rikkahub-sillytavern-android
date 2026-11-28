@@ -157,8 +157,8 @@ class RikkaHubApp : Application() {
         startWebServerIfEnabled()
         trace("webserver done")
 
-        // AI 主动发消息：进程被杀后重启时重新排程（开机场景由 ProactiveMessageReceiver 处理）
-        rescheduleProactiveMessageIfEnabled()
+        // 临川不发送旧主动消息；启动时清除从华灯配置继承的待执行任务。
+        me.rerere.rikkahub.data.service.ProactiveMessageService.cancel(this)
         trace("proactive done")
 
         // Resume media generations interrupted by the last process death
