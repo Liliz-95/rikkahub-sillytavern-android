@@ -64,7 +64,9 @@ jobs:
           api-level: 35
           target: google_apis
           arch: x86_64
-          script: ./gradlew --no-daemon :life:connectedDebugAndroidTest --stacktrace --console=plain
+          script: |
+            ./gradlew --no-daemon :life:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cn.linchuan.life.LifePersistenceTest,cn.linchuan.life.LifeM2PersistenceTest,cn.linchuan.life.LifeDiagnosticsTest,cn.linchuan.life.LifeWorldPersistenceTest --stacktrace --console=plain
+            python3 tools/verify_life_instrumentation.py
       - name: Build signed stage APK
         if: inputs.build_apk
         run: ./gradlew --no-daemon :app:assembleGithubDebug --stacktrace --console=plain
