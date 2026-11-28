@@ -29,7 +29,14 @@ jobs:
         continue-on-error: true
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest -x :web:buildWebUi --stacktrace
+          for attempt in 1 2; do
+            ./gradlew :app:testDebugUnitTest -x :web:buildWebUi --stacktrace && exit 0
+            if find app/build/test-results/testDebugUnitTest -name 'TEST-*.xml' 2>/dev/null | grep -q .; then
+              exit 1
+            fi
+            echo "No JUnit XML after attempt $attempt; retrying transient setup failure"
+          done
+          exit 1
       - name: Android lint
         id: lint
         continue-on-error: true
