@@ -105,7 +105,7 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                         require(!activityDate.isBefore(monday) && activityDate.isBefore(monday.plusDays(7)))
                     }
                     if (!LifePlanningPolicy.canSchedule(mode, activity.kind, activity.rigid,
-                        activity.category == "FREE_WINDOW", activity.existingEventId != null, activity.placeId != null)) {
+                        activity.category == "FREE_WINDOW", activity.existingEventId != null)) {
                         require(fastMode(mode) && activity.existingEventId == null && activity.opportunityId == null)
                         val summary = if (mode == LifeMode.FAST_DAY) "${activity.kind.neutralTitle}的可选模拟机会" else activity.title
                         opportunities += LifeOpportunity("$runId:offer:$index", summary, activity.startsAt, activity.endsAt, runId)
@@ -138,7 +138,7 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                         if (activity.category == "FREE_WINDOW") "自由活动窗口" else activity.kind.neutralTitle,
                         activity.startsAt, activity.endsAt, outcome = outcome, placeId = activity.placeId,
                         category = activity.category,
-                        privateDescription = if (mode == LifeMode.FAST_DAY && activity.kind in setOf(LifeActivityType.MEAL, LifeActivityType.SLEEP)) "" else activity.title,
+                        privateDescription = activity.title,
                         opportunityId = activity.opportunityId, descriptionSafeForMain = mode != LifeMode.FAST_DAY)
                     }
                 }.also { events ->

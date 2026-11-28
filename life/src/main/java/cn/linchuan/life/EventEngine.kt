@@ -95,6 +95,7 @@ data class LifeState(
         require(roleId.isNotBlank() && epoch >= 0 && configVersion >= 0)
         require(events.all { it.roleId == roleId })
         require(events.map { it.id }.distinct().size == events.size)
+        require(opportunities.map { it.id }.distinct().size == opportunities.size)
     }
 }
 
@@ -148,6 +149,11 @@ object EventEngine {
             return state
         }
         require(event.startsAt >= state.lastAdvancedAt) { "Cannot backfill unconfirmed history" }
+        require(state.events.none { existingEvent ->
+            (existingEvent.category != "FREE_WINDOW" || event.category == "FREE_WINDOW") &&
+                existingEvent.status in setOf(EventStatus.PLANNED, EventStatus.RUNNING, EventStatus.COMPLETED) &&
+                event.startsAt < existingEvent.endsAt && event.endsAt > existingEvent.startsAt
+        }) { "Conflicting committed schedule" }
         return state.copy(events = state.events + event)
     }
 
@@ -182,6 +188,12 @@ object EventEngine {
     /** Rescheduling preserves the original draw and moves its reveal boundary with the event. */
     fun reschedule(state: LifeState, eventId: String, startsAt: Long, endsAt: Long): LifeState {
         require(endsAt > startsAt && startsAt >= state.lastAdvancedAt)
+        val target = state.events.first { it.id == eventId }
+        require(state.events.none { existing ->
+            existing.id != eventId && (existing.category != "FREE_WINDOW" || target.category == "FREE_WINDOW") &&
+                existing.status in setOf(EventStatus.PLANNED, EventStatus.RUNNING, EventStatus.COMPLETED) &&
+                startsAt < existing.endsAt && endsAt > existing.startsAt
+        }) { "Reschedule conflicts with a committed event" }
         return state.copy(events = state.events.map { event ->
             if (event.id != eventId) event else {
                 require(event.status == EventStatus.PLANNED)

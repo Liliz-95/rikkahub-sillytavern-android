@@ -114,4 +114,19 @@ class EventEngineTest {
             privateDescription = "主模型自行决定的周末读书计划", descriptionSafeForMain = true)))
         assertEquals("主模型自行决定的周末读书计划", EventEngine.visibleEvents(independentPlan, 150).single().revealedDescription)
     }
+    @Test(expected = IllegalArgumentException::class)
+    fun staleConcurrentPlannerCannotCommitAnOverlappingSchedule() {
+        EventEngine.acceptPlannedEvent(planned(), 0, 0, event.copy(id = "other-request"))
+    }
+    @Test fun actionMayUseAnExistingFreeWindowWithoutTreatingItAsAnObligation() {
+        val free = event.copy(id = "free", outcome = null, category = "FREE_WINDOW")
+        val state = EventEngine.acceptPlannedEvent(LifeState("role-a", enabled = true), 0, 0, free)
+        assertEquals(2, EventEngine.acceptPlannedEvent(state, 0, 0, event).events.size)
+    }
+    @Test(expected = IllegalArgumentException::class)
+    fun rescheduleCannotOverwriteAnotherCommittedSlot() {
+        val state = EventEngine.acceptPlannedEvent(planned(), 0, 0,
+            event.copy(id = "later", startsAt = 300, endsAt = 400))
+        EventEngine.reschedule(state, event.id, 250, 350)
+    }
 }
