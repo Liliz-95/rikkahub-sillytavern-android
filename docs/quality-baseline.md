@@ -5,7 +5,7 @@
 - 上游源码固定为 `e5006f36cf50451c1598f922cc0eacca40b04ac6`（`huadeng`）。`baseline/e5006f3` 在此提交上增加测量工作流，并把 `app/build.gradle.kts` 的签名因子校验改为仅在提供正式口令时运行；此改动与临川分支一致，只允许无原作者密钥的调试构建进入测试/Lint，其他应用源码未变。
 - 临川当前远程提交 `6096a0e` 的 [CI 运行](https://github.com/Liliz-95/rikkahub-sillytavern-android/actions/runs/46111246973) 使用 Java 21、相同 `setup-android-native` action、相同 `:app:testDebugUnitTest` 与 `:app:lintDebug` 命令。
 - 原版同提交的 [Build APK 运行](https://github.com/MiaoWuNYA/rikkahub-sillytavern-android/actions/runs/45770935422) 未执行单测和 Lint，因此不能当作这两项的基线。
-- GitHub 集成创建分支曾返回 `403 Resource not accessible by integration`；用户已完成 `gh` 登录，已用 `gh api` 写入基线分支。初次运行 `46114223161` 因原版签名硬检查在 Gradle 配置阶段退出，没有生成测试或 Lint 报告；修正测量构建条件后的[有效基线运行](https://github.com/Liliz-95/rikkahub-sillytavern-android/actions/runs/46115110083)正在执行。**在取得原版结果前，不把任何当前错误认定为历史遗留，也不启用 Lint baseline。**
+- GitHub 集成创建分支曾返回 `403 Resource not accessible by integration`；用户已完成 `gh` 登录，已用 `gh api` 写入基线分支。初次运行 `46114223161` 因原版签名硬检查在 Gradle 配置阶段退出。第二次运行 `46115110083` 的单测因腾讯 Gradle 镜像下载超时，Lint 则产出 HTML/SARIF，但默认没有 XML，报告关卡判失败。已给单测增加仅在缺少 JUnit 报告时的重试，显式打开 Lint XML；[第三次基线运行](https://github.com/Liliz-95/rikkahub-sillytavern-android/actions/runs/46116507361)正在执行。**在取得原版单测与 Lint XML 前，不把任何当前错误认定为历史遗留，也不启用 Lint baseline。**
 
 ## 当前分支原始结果
 
