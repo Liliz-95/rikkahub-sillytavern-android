@@ -6,4 +6,6 @@
 
 建议新增独立 life 包（初期仍在 `app` 模块内，降低 Gradle 改动）：Room 实体/DAO、事件 reducer、调度器、模式请求构造、状态快照、配置仓库；通过只读状态快照接入前台。真实设备/健康工具不得注入后台模式。事件结果与候选在揭晓前须在 DAO 和请求构造两层过滤。旧表先保留，迁移工具验证后才替换入口。
 
+媒体扩展调查：`search/TavilySearchService.kt` 已发送 `include_images`；`mediagen` 已有火山方舟 Seedream 图片输入实现；`speech/TTSManager.kt` 已支持 ElevenLabs。临川应增加后台路由、预算和独立数据层，复用现有 Provider 配置。视觉参考图库只向获得授权的生图任务提供少量本地素材，不进入聊天上下文。
+
 独立包名已设置为 `cn.linchuan.android`；Manifest 中 FileProvider、DocumentsProvider 和 startup authorities 使用 `${applicationId}`。发布仍受上游 `hdguard.c` 中签名证书前缀及 KDF 因子绑定限制；未重建并验证前，不能把测试 APK 当正式包。

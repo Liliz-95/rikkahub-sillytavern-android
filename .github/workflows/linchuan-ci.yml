@@ -28,17 +28,40 @@ jobs:
         run: |
           python tools/generate_db_schema.py --check
           python tools/verify_db_migrations.py
-      - name: Unit tests and debug APK
+      - name: Unit tests
+        id: tests
+        continue-on-error: true
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest :app:assembleDebug -x :web:buildWebUi --stacktrace
+          ./gradlew :app:testDebugUnitTest -x :web:buildWebUi --stacktrace
+      - name: Build debug APK
+        id: apk
+        run: ./gradlew :app:assembleDebug -x :web:buildWebUi --stacktrace
       - name: Android lint
+        id: lint
+        continue-on-error: true
         run: ./gradlew :app:lintDebug -x :web:buildWebUi --stacktrace
       - name: SHA-256
         run: sha256sum app/build/outputs/apk/debug/*.apk > app/build/outputs/apk/debug/SHA256SUMS
       - uses: actions/upload-artifact@v4
+        if: steps.apk.outcome == 'success'
         with:
           name: linchuan-debug-apk
           path: |
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/debug/SHA256SUMS
+      - name: Upload test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linchuan-verification-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/lint-results-debug.html
+      - name: Enforce verification gate
+        if: always()
+        run: |
+          if [ '${{ steps.tests.outcome }}' != 'success' ] || [ '${{ steps.apk.outcome }}' != 'success' ] || [ '${{ steps.lint.outcome }}' != 'success' ]; then
+            exit 1
+          fi

@@ -271,12 +271,7 @@ fun createLifeCompanionTools(
     coupleRepository: CoupleRepository?,
     assistantId: String,
 ): List<Tool> = buildList {
-    add(lifeMemoTool(context))
+    // Legacy memo, shared reading/music, diary and anniversary tools stay in
+    // source for old-data migration, but must not be registered in Linchuan.
     add(lifeCalendarTool(context))
-    add(sharedReadingTool(context))
-    add(sharedMusicTool(context))
-    if (coupleRepository != null) {
-        add(sharedDiaryTool(coupleRepository, assistantId))
-        add(anniversaryBookTool(coupleRepository, assistantId))
-    }
 }

@@ -22,15 +22,8 @@ object LifeContextTransformer : InputMessageTransformer {
     override suspend fun transform(ctx: TransformerContext, messages: List<UIMessage>): List<UIMessage> {
         val context = ctx.context
         val healthContext = buildHealthContext(context)
-        val musicContext = buildMusicContext()
-        val readingContext = buildReadingContext(context)
-        val lifeContext = buildLifeContext(context)
-
         val sections = listOf(
             "health_cycle" to healthContext,
-            "shared_music" to musicContext,
-            "shared_reading" to readingContext,
-            "life_context" to lifeContext,
         ).filter { it.second.isNotBlank() }
         if (sections.isEmpty()) return messages
 

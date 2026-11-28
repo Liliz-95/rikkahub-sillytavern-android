@@ -1213,13 +1213,6 @@ private fun DrawerActions(
             )
         }
         if (!settings.huadengSettings.enableCleanMode) {
-            // 情侣空间入口
-            DrawerEntry(
-                icon = HugeIcons.InLove,
-                text = stringResource(R.string.couple_space_title),
-                onClick = { navController.navigate(Screen.CoupleSpace) },
-            )
-
             // 生活空间入口
             DrawerEntry(
                 icon = HugeIcons.Rocket01,

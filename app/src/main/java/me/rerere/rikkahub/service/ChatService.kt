@@ -1831,18 +1831,7 @@ class ChatService(
             }.getOrDefault(emptyList())
         } else emptyList()
         // 情侣空间 4 个工具：助手开启“情侣空间”开关、非清爽模式，且情侣空间已绑定且绑定角色是当前助手时加入
-        val coupleSpaceTools = if (settings.huadengSettings.enableCleanMode ||
-            !assistant.localTools.contains(LocalToolOption.CoupleSpace)
-        ) {
-            emptyList()
-        } else runCatching {
-            val relationship = coupleRepository.relationship.first()
-            if (relationship != null && relationship.assistantId == assistant.id.toString()) {
-                createCoupleSpaceTools(coupleRepository, relationship.assistantId)
-            } else {
-                emptyList()
-            }
-        }.getOrDefault(emptyList())
+        val coupleSpaceTools: List<Tool> = emptyList()
         return buildList {
             // ── 酒馆模式：只保留最小可用工具面 ──
             // 实现见 buildTavernModeTools：插件工具保留（用户主动安装的能力，
