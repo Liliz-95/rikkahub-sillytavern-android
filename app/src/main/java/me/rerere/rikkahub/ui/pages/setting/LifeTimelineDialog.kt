@@ -69,6 +69,7 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                                 runCatching {
                                     val changed = repository.change(roleId) { EventEngine.setEnabled(it, enabled) }
                                     if (!enabled) androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag("life:$roleId")
+                                    if (enabled) me.rerere.rikkahub.data.ai.LifeJointIndexer(context).reconcile(roleId)
                                     LifeWorker.recover(context)
                                     LifeWorker.schedule(context, changed)
                                     me.rerere.rikkahub.data.ai.LifeSimulationScheduler.schedule(context, changed)

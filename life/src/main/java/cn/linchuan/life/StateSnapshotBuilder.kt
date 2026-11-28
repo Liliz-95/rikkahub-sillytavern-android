@@ -8,6 +8,9 @@ object StateSnapshotBuilder {
         val past = visible.filter { it.status == EventStatus.COMPLETED && it.category != "FREE_WINDOW" }.sortedByDescending { it.endsAt }.take(2)
         val next = visible.filter { it.status == EventStatus.PLANNED && it.startsAt > now }.minByOrNull { it.startsAt }
         val lines = buildList {
+            if (state.subjective.mood != null || state.subjective.intimacy != null) {
+                add("我的主观状态：心情=${state.subjective.mood ?: "未设定"}，亲密度=${state.subjective.intimacy ?: "未设定"}；不因用户离线或拒绝扣分。")
+            }
             add("模拟生活状态（不是现实定位或用户行为）")
             addAll(current.map { event ->
                 val place = state.configuration.places.find { it.id == event.placeId }

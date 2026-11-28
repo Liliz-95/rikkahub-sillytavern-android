@@ -229,7 +229,7 @@ class BackupManager(
         private const val LAUNCH_COUNT_KEY = "launchCount"
 
         private fun Json.encodeSettings(settings: Settings, launchCount: Int): String {
-            val fields = encodeToJsonElement(settings).jsonObject + (LAUNCH_COUNT_KEY to JsonPrimitive(launchCount))
+            val fields = encodeToJsonElement(settings.withoutMailboxSecrets()).jsonObject + (LAUNCH_COUNT_KEY to JsonPrimitive(launchCount))
             return encodeToString(JsonObject(fields))
         }
 

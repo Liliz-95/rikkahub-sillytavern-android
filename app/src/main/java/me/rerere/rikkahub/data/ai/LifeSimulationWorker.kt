@@ -66,7 +66,7 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
             val settings = GlobalContext.get().get<SettingsStore>().settingsFlow.first()
             val assistant = settings.assistants.find { it.id.toString() == roleId } ?: return Result.success()
             val config = state.configuration
-            if (config.mainModelId.isBlank() || config.fastModelId.isBlank()) return Result.success()
+            if (if (fastMode(mode)) config.fastModelId.isBlank() else config.mainModelId.isBlank()) return Result.success()
             val request = LifeRequests.build(mode, config.mainModelId, config.fastModelId, assistant.systemPrompt,
                 state, now, maxContextChars = config.maxContextChars, maxOutputTokens = config.maxOutputTokens)
             val contract = (if (mode == LifeMode.MAIN_REFLECT) "" else if (mode == LifeMode.FAST_MONTH) "\n只返回JSON对象{\"summary\":\"最多2000字的已发生事实摘要及可能环境机会\"}，机会不当作已发生，不作新决定、不写入活动或偏好。" else
@@ -76,7 +76,7 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                 (if (fastMode(mode)) "\n仅客观刚性工作/会议/通勤可设rigid=true。周末和其他非刚性活动只能作为环境机会，程序不会把它们排入已接受日程，由主模型在已有窗口自主决定。" else "\n可用opportunityId表示自主选择已有环境机会，也可不选择。不需要用户逐项审批，不增加额外唤醒。")
             val rolls = if (mode == LifeMode.FAST_DAY) List(16) { SecureRandom().nextInt(100) + 1 } else emptyList()
             val privateInput = Json.encodeToString(rolls)
-            val needsOutcome = state.events.filter { it.status == EventStatus.PLANNED && it.category == "ACTIVITY" && it.outcome == null && it.startsAt >= now }.map { it.id }
+            val needsOutcome = state.events.filter { it.status == EventStatus.PLANNED && it.category == "ACTIVITY" && !it.sharedBackground && it.outcome == null && it.startsAt >= now }.map { it.id }
             val diceContract = if (rolls.isNotEmpty()) "\n本地骰子槽(索引从0)=$privateInput。需要客观随机结果的事件可绑定唯一 outcomeSlot，并输出 outcomeSummary，按${config.outcomeWeights.weights}档位概率叙述。已有计划可使用existingEventId绑定结果，只允许这些ID：$needsOutcome，保持title、起止及placeId完全不变，不重复创建承诺。不得选择重掷，日常吃饭睡眠及亲密背景无须骰子。结果只入隐藏字段，title只写中性安排。" else ""
             val subjectiveContract = if (mode in setOf(LifeMode.MAIN_ACTION, LifeMode.MAIN_REFLECT))
                 "\n只返回JSON对象{\"activities\":[],\"evaluation\":null,\"jointItems\":[]}。activities使用前述活动字段，可标important=true。evaluation仅在存在待评价requestId时填写：{requestId,expectedVersion,mood(0..100或null),intimacy(0..100或null),reason,preferences:[{id,description,reason}]}，expectedVersion须等于提供的主观状态版本。主观自由评价，不按固定表加减，不因用户拒绝或不在线惩罚。偏好可自主调整但不可改写已发生事实或既有承诺。共同事项jointItems最多3条：{id,kind:DECISION/NOTICE/SHARE,summary(第一人称),reason,ownWish,createdAt,expiresAt,fallback,options:[],keywords:[]}，时间UTC毫秒，未回应处理不得假设对方同意，完成沟通不等于执行交易。" +
@@ -221,7 +221,7 @@ object LifeSimulationScheduler {
         if (observer?.isActive == true) return
         observer = scope.launch {
             val initial = LifeRepository(LifeDatabase.get(context)).states.first()
-            initial.filter { it.joint.items.isNotEmpty() }.forEach { state -> runCatching { LifeJointIndexer(context).reconcile(state.roleId) } }
+            initial.forEach { state -> runCatching { LifeJointIndexer(context).reconcile(state.roleId) } }
             LifeRepository(LifeDatabase.get(context)).states.collect { states ->
                 states.forEach { state -> runCatching { schedule(context, state) } }
             }
@@ -234,8 +234,7 @@ object LifeSimulationScheduler {
         enqueue(context, state, slot, now)
         LifeJointIndexer.schedule(context, state)
         val pending = state.subjective.pending.firstOrNull { !it.deferred } ?: return
-        val nextAction = LifeTaskClock.nextAction(state, now)
-        if (nextAction != null && nextAction - now <= TimeUnit.MINUTES.toMillis(state.configuration.reflectMergeMinutes.toLong())) return
+        if (LifeTaskClock.mergeReflection(state, now)) return
         val day = Instant.ofEpochMilli(now).atZone(ZoneId.of(state.configuration.zoneId)).toLocalDate().toString()
         enqueue(context, state, LifeSlot(LifeMode.MAIN_REFLECT, pending.createdAt, day), now, pending.id)
     }

@@ -27,23 +27,21 @@ class LifeJointIndexer(private val context: Context) {
         val ids = live.map { it.id.toString() }.toSet()
         val repository = LifeRepository(LifeDatabase.get(context))
         val state = repository.states.first().find { it.roleId == roleId } ?: return
-        if (state.joint.items.isEmpty()) return
         state.joint.windows.filter { it.id !in ids }.forEach { window ->
             repository.change(roleId) { it.copy(joint = JointEngine.index(it.joint, window.id, emptyList(), System.currentTimeMillis())) }
         }
-        live.forEach { row -> conversations.getConversationById(row.id)?.let { index(it) } }
+        live.forEach { row -> conversations.getConversationById(row.id)?.let { index(it, baseline = true) } }
     }
-    suspend fun index(conversation: Conversation) {
+    suspend fun index(conversation: Conversation, baseline: Boolean = false) {
         val repository = LifeRepository(LifeDatabase.get(context))
         val role = conversation.assistantId.toString()
         val state = repository.states.first().find { it.roleId == role } ?: return
-        if (state.joint.items.isEmpty()) return
         val visible = conversation.currentMessages.filter {
             !it.isContextCheckpoint && !it.isSynthetic && it.toText().isNotBlank() &&
                 (it.role == MessageRole.USER || (it.role == MessageRole.ASSISTANT && it.finishedAt != null))
         }.map { JointMessage(it.id.toString(), it.role.name, it.toText()) }
         val changed = repository.change(role) {
-            it.copy(joint = JointEngine.index(it.joint, conversation.id.toString(), visible, System.currentTimeMillis()))
+            it.copy(joint = JointEngine.index(it.joint, conversation.id.toString(), visible, System.currentTimeMillis(), baseline))
         }
         schedule(context, changed)
     }

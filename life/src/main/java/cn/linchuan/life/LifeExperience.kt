@@ -26,7 +26,7 @@ data class ExperienceEvaluation(val id: String, val sourceKey: String, val event
 @Serializable
 data class SubjectiveState(val version: Long = 0, val mood: Int? = null, val intimacy: Int? = null,
     val preferences: List<LifePreference> = emptyList(), val evaluations: List<ExperienceEvaluation> = emptyList(),
-    val pending: List<ExperienceRequest> = emptyList()) {
+    val pending: List<ExperienceRequest> = emptyList(), val preferenceHistory: List<LifePreference> = emptyList()) {
     init {
         require(version >= 0 && (mood == null || mood in 0..100) && (intimacy == null || intimacy in 0..100))
         require(preferences.map { it.id }.distinct().size == preferences.size)
@@ -47,7 +47,7 @@ object LifeExperience {
     fun unevaluated(state: LifeState, now: Long): List<VisibleEvent> {
         val settled = state.subjective.evaluations.flatMap { it.eventIds }.toSet()
         return EventEngine.visibleEvents(state, now).filter {
-            it.status == EventStatus.COMPLETED && it.category == "ACTIVITY" && it.id !in settled &&
+            it.status == EventStatus.COMPLETED && it.endsAt <= now && it.category == "ACTIVITY" && it.id !in settled &&
                 state.events.any { raw -> raw.id == it.id && (raw.important || raw.outcome != null) }
         }.sortedBy { it.endsAt }
     }
@@ -63,15 +63,20 @@ object LifeExperience {
     /** Automatic evaluation sees revealed facts only, never the hidden roll or an unrevealed result. */
     fun enqueueEvents(state: LifeState, now: Long, minimum: Int = 3, deferred: Boolean = false): LifeState {
         val pendingIds = state.subjective.pending.flatMap { it.eventIds }.toSet()
-        val events = unevaluated(state, now).filter { it.id !in pendingIds }.take(10)
+        var chars = 0
+        val events = unevaluated(state, now).filter { it.id !in pendingIds }.take(10).takeWhile {
+            chars += evidence(it).length + 1
+            chars <= 30000
+        }
         if (events.size < minimum) return state
         val ids = events.map { it.id }
         val key = "events:" + ids.joinToString("|")
-        val evidence = events.joinToString("\n") {
-            "${it.id} ${it.title} ${it.startsAt}-${it.endsAt} ${it.revealedDescription.orEmpty()} ${it.revealedSummary.orEmpty()}"
-        }
+        val evidence = events.joinToString("\n", transform = ::evidence)
         return enqueue(state, ExperienceRequest(key, key, evidence, ids, now, deferred = deferred), now)
     }
+
+    private fun evidence(event: VisibleEvent) =
+        "${event.id} ${event.title} ${event.startsAt}-${event.endsAt} ${event.revealedDescription.orEmpty()} ${event.revealedSummary.orEmpty()}"
 
     /** Called in the same Room transaction as the model run and event changes. Failures settle nothing. */
     fun apply(state: LifeState, decision: ExperienceDecision, now: Long): LifeState {
@@ -94,6 +99,7 @@ object LifeExperience {
         return state.copy(subjective = subjective.copy(version = version, mood = decision.mood ?: subjective.mood,
             intimacy = decision.intimacy ?: subjective.intimacy,
             preferences = subjective.preferences.filter { old -> replacements.none { it.id == old.id } } + replacements,
+            preferenceHistory = subjective.preferenceHistory + replacements,
             evaluations = subjective.evaluations + evaluation,
             pending = subjective.pending.filterNot { it.id == request.id }))
     }

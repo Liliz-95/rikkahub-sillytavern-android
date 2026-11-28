@@ -6,6 +6,41 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LifeExperienceTest {
+    @Test fun withdrawingSharedScopeCancelsOnlyUnfinishedBackground() {
+        val event = LifeEvent("shared", "r", "模拟共同背景", 100, 200, sharedBackground = true)
+        val state = LifeState("r", enabled = true, configuration = LifeConfiguration(sharedBackgroundEnabled = true,
+            sharedBackgroundScope = "允许虚构一起用餐"), events = listOf(event, event.copy(id = "history", status = EventStatus.COMPLETED)))
+        val revoked = LifeTaskClock.configure(state, state.configuration.copy(sharedBackgroundEnabled = false))
+        assertEquals(EventStatus.CANCELLED, revoked.events.first().status)
+        assertEquals(EventStatus.COMPLETED, revoked.events.last().status)
+        assertEquals(1L, revoked.epoch)
+        assertEquals(1L, revoked.configVersion)
+    }
+    @Test fun reflectionDoesNotRequireConfiguredFastModel() {
+        val request = LifeRequests.build(LifeMode.MAIN_REFLECT, "main", "", "persona", state(), 360,
+            selectedEvidence = "用户明确选定的片段")
+        assertEquals("main", request.modelId)
+        assertTrue(request.context.contains("用户明确选定的片段"))
+    }
+    @Test fun mergeBoundaryUsesExistingFreeWindowAndBusyDayDoesNotInventAction() {
+        val now = java.time.Instant.parse("2026-11-28T08:00:00Z").toEpochMilli()
+        val configuration = LifeConfiguration(zoneId = "UTC", actionTimes = emptyList())
+        val base = LifeState("r", enabled = true, configuration = configuration, lastPlannedDay = "2026-11-28")
+        assertNull(LifeTaskClock.nextAction(base, now))
+        assertFalse(LifeTaskClock.mergeReflection(base, now))
+        val event = LifeEvent("window", "r", "自由窗口", now + 45 * 60000, now + 60 * 60000, category = "FREE_WINDOW")
+        assertTrue(LifeTaskClock.mergeReflection(base.copy(events = listOf(event)), now))
+        assertFalse(LifeTaskClock.mergeReflection(base.copy(events = listOf(event.copy(startsAt = event.startsAt + 1))), now))
+    }
+
+    @Test fun selectedEvidenceSurvivesLargeUnrelatedHistory() {
+        val request = ExperienceRequest("q", "q", "完整证据必须保留END", createdAt = 1)
+        val queued = LifeExperience.enqueue(state(), request, 360).copy(monthlySummary = "x".repeat(2000))
+        val result = LifeRequests.build(LifeMode.MAIN_ACTION, "main", "fast", "persona", queued, 360, maxContextChars = 400)
+        assertTrue(result.context.contains(request.evidence))
+        assertTrue(result.context.length <= 400)
+        assertTrue(result.context.contains("截断"))
+    }
     private fun state(now: Long = 360) = LifeState("r", enabled = true, events = (1..4).map {
         LifeEvent("e$it", "r", "已确认经历", it * 100L, it * 100L + 50, important = true,
             outcome = HiddenOutcome(99, OutcomeLevel.VERY_GOOD, "揭晓结果$it", 0))

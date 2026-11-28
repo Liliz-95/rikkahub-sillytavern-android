@@ -11,6 +11,25 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LifeM2PersistenceTest {
+    @Test fun largeWindowIndexUsesSmallRowsAndReopensWithoutBlobLimit() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "life-m2-large-index.db"
+        context.deleteDatabase(name)
+        var db = LifeDatabase.open(context, name)
+        try {
+            val references = (1..18000).map { JointMessageRef("message-$it", "a".repeat(64), it.toLong()) }
+            LifeRepository(db).change("r") { it.copy(enabled = true, joint = JointState(windows = listOf(JointWindow("large", references)), sequence = 18000)) }
+            assertTrue(db.dao().state("r")!!.payload.length < 10000)
+            assertEquals(18000, db.dao().jointSources("r").size)
+            assertTrue(LifeRepository(db).snapshot("r", 100).isNotBlank())
+            assertEquals(18000, db.dao().jointSources("r").size)
+            db.close()
+            db = LifeDatabase.open(context, name)
+            val restored = LifeRepository(db).states.first().single()
+            assertEquals(references, restored.joint.windows.single().messages)
+            assertEquals(18000L, restored.joint.sequence)
+        } finally { db.close(); context.deleteDatabase(name) }
+    }
     @Test fun evaluationAndEventSettlementRollBackTogetherOnStaleVersion() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext, LifeDatabase::class.java).build()
         try {
@@ -56,6 +75,17 @@ class LifeM2PersistenceTest {
             assertEquals("CANCELLED", voice.status)
             assertNull(voice.audioPath)
             assertEquals("测试留言", voice.text)
+            val reenabled = repository.change("r") { LifeTaskClock.configure(it, it.configuration.copy(voiceEnabled = true)) }
+            val third = LifeRun("three", "r", "2026-11-29", "MAIN_ACTION", reenabled.epoch, reenabled.configVersion, 100)
+            assertTrue(repository.reserve(third, 5, 1000))
+            assertTrue(repository.complete("three", 10, emptyList(), voiceText = "失败原文"))
+            assertNotNull(repository.claimVoice("three:voice"))
+            assertTrue(repository.finishVoice("three:voice", null, null, "SYNTHESIS_FAILED"))
+            assertFalse(repository.finishVoice("three:voice", "/fake/success", 1000, null))
+            val failed = repository.voice.first().first { it.id == "three:voice" }
+            assertEquals("FAILED", failed.status)
+            assertEquals("失败原文", failed.text)
+            assertNull(failed.audioPath)
         } finally { db.close() }
     }
 

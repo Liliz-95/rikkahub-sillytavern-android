@@ -4,6 +4,8 @@ import kotlinx.serialization.Serializable
 import java.security.MessageDigest
 import java.text.Normalizer
 
+private val jointDigestPattern = Regex("[a-f0-9]{64}")
+
 @Serializable
 enum class JointKind { DECISION, NOTICE, SHARE }
 @Serializable
@@ -28,15 +30,28 @@ data class JointMessage(val id: String, val speaker: String, val text: String) {
 }
 
 @Serializable
-data class JointMessageRef(val id: String, val digest: String, val sequence: Long)
+data class JointMessageRef(val id: String, val digest: String, val sequence: Long) {
+    init { require(id.isNotBlank() && digest.matches(jointDigestPattern) && sequence >= 0) }
+}
 @Serializable
-data class JointWindow(val id: String, val messages: List<JointMessageRef>)
+data class JointWindow(val id: String, val messages: List<JointMessageRef>) {
+    init { require(id.isNotBlank() && messages.map { it.id }.distinct().size == messages.size) }
+}
 @Serializable
-data class JointEvidence(val id: String, val speaker: String, val text: String, val digest: String)
+data class JointEvidence(val id: String, val speaker: String, val text: String, val digest: String) {
+    init { require(id.isNotBlank() && speaker in setOf("USER", "ASSISTANT") && digest.matches(jointDigestPattern)) }
+}
 @Serializable
 data class JointCandidate(val id: String, val itemId: String, val windowId: String,
     val hitIds: List<String>, val evidence: List<JointEvidence>, val itemVersion: Long,
-    val revision: Long = 0, val settledRevision: Long = -1)
+    val revision: Long = 0, val settledRevision: Long = -1, val deferredCharacters: Int = 0) {
+    init {
+        require(id.isNotBlank() && itemId.isNotBlank() && windowId.isNotBlank() && itemVersion >= 0 && revision >= 0)
+        require(hitIds.isNotEmpty() && hitIds.distinct().size == hitIds.size && hitIds.all { id -> evidence.any { it.id == id } })
+        require(evidence.map { it.id }.distinct().size == evidence.size && settledRevision in -1..revision)
+        require(deferredCharacters >= 0 && evidence.sumOf { it.text.length.toLong() } <= 40000)
+    }
+}
 @Serializable
 data class JointState(val items: List<JointItem> = emptyList(), val windows: List<JointWindow> = emptyList(),
     val candidates: List<JointCandidate> = emptyList(), val sequence: Long = 0, val cursor: Long = 0,
@@ -45,6 +60,8 @@ data class JointState(val items: List<JointItem> = emptyList(), val windows: Lis
         require(sequence >= cursor && cursor >= 0 && batchMessages in 1..1000 && intervalMillis in 60000..86400000)
         require(items.map { it.id }.distinct().size == items.size)
         require(windows.map { it.id }.distinct().size == windows.size)
+        require(windows.all { window -> window.messages.all { it.sequence <= sequence } })
+        require(candidates.map { it.id }.distinct().size == candidates.size)
     }
 }
 @Serializable
@@ -67,14 +84,15 @@ object JointEngine {
     }
 
     /** A complete visible window is passed after chat persistence. Sequence counts IDs, not streaming chunks. */
-    fun index(state: JointState, windowId: String, messages: List<JointMessage>, now: Long): JointState {
+    fun index(state: JointState, windowId: String, messages: List<JointMessage>, now: Long, baseline: Boolean = false): JointState {
         require(messages.map { it.id }.distinct().size == messages.size)
         val previous = state.windows.find { it.id == windowId }?.messages.orEmpty().associateBy { it.id }
+        val initializeOnly = baseline && state.windows.none { it.id == windowId }
         var sequence = state.sequence
         val refs = messages.map {
-            JointMessageRef(it.id, digest(it.speaker + "\n" + it.text), previous[it.id]?.sequence ?: ++sequence)
+            JointMessageRef(it.id, digest(it.speaker + "\n" + it.text), previous[it.id]?.sequence ?: if (initializeOnly) sequence else ++sequence)
         }
-        val changed = refs.filter { previous[it.id]?.digest != it.digest }.map { it.id }.toSet()
+        val changed = if (initializeOnly) emptySet() else refs.filter { previous[it.id]?.digest != it.digest }.map { it.id }.toSet()
         val positions = messages.mapIndexed { index, message -> message.id to index }.toMap()
         val active = state.items.filter { it.expiresAt > now && it.tag != JointTag.COMPLETE }
         val candidates = state.candidates.filter { it.windowId != windowId }.toMutableList()
@@ -94,17 +112,21 @@ object JointEngine {
             for (group in groups) {
                 val start = maxOf(0, positions.getValue(group.first()) - 5)
                 val end = minOf(messages.lastIndex, positions.getValue(group.last()) + 5)
-                val evidence = (start..end).map { index ->
+                val completeEvidence = (start..end).map { index ->
                     val message = messages[index]
                     JointEvidence(message.id, message.speaker, message.text, refs[index].digest)
                 }
+                val size = completeEvidence.sumOf { it.text.length }
+                // Oversize bodies stay in canonical chat storage, referenced by ID+digest here for reconciliation.
+                val deferredCharacters = if (size > 40000) size else 0
+                val evidence = if (deferredCharacters > 0) completeEvidence.map { it.copy(text = "") } else completeEvidence
                 val matches = old.filter { candidate -> candidate.hitIds.any { it in group } }
                 val existing = matches.firstOrNull()
-                val same = existing != null && existing.evidence == evidence && existing.itemVersion == item.version && existing.hitIds == group
+                val same = existing != null && existing.evidence == evidence && existing.deferredCharacters == deferredCharacters && existing.itemVersion == item.version && existing.hitIds == group
                 candidates += JointCandidate(existing?.id ?: "$windowId:${item.id}:${group.first()}", item.id,
                     windowId, group, evidence, item.version, if (same) existing!!.revision else (existing?.revision ?: -1) + 1,
                     // Merging a pending overlapping range must not silently acknowledge its evidence.
-                    if (same) existing!!.settledRevision else -1)
+                    if (same) existing!!.settledRevision else -1, deferredCharacters)
             }
         }
         val pending = candidates.any { it.revision != it.settledRevision }
@@ -121,7 +143,7 @@ object JointEngine {
     fun batch(state: JointState, maxChars: Int): List<JointCandidate> {
         var used = 0
         return state.candidates.filter { candidate ->
-            if (candidate.revision == candidate.settledRevision) false else {
+            if (candidate.revision == candidate.settledRevision || candidate.deferredCharacters > 0) false else {
                 val size = candidate.evidence.sumOf { it.text.length + it.id.length + 100 } + 1500
                 if (used + size > maxChars) false else { used += size; true }
             }

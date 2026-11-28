@@ -459,7 +459,12 @@ class ConversationRepository(
     }
 
     suspend fun updateConversationAssistant(conversationId: Uuid, assistantId: Uuid) {
+        val previous = getConversationById(conversationId)
         conversationDAO.updateAssistantId(conversationId.toString(), assistantId.toString())
+        if (previous != null && previous.assistantId != assistantId) {
+            indexLife(previous.copy(messageNodes = emptyList()))
+            indexLife(previous.copy(assistantId = assistantId))
+        }
     }
 
     /**

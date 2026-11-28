@@ -48,6 +48,16 @@ interface LifeDao {
     @Update suspend fun updateVoice(voice: LifeVoice)
     @Query("UPDATE life_voice SET status='CANCELLED', errorCode='CONFIG_CHANGED' WHERE roleId=:roleId AND status IN ('QUEUED','GENERATING')")
     suspend fun cancelVoice(roleId: String)
+    @Query("SELECT * FROM life_joint_source WHERE roleId=:roleId ORDER BY windowId, position")
+    suspend fun jointSources(roleId: String): List<StoredJointSource>
+    @Query("DELETE FROM life_joint_source WHERE roleId=:roleId AND windowId=:windowId")
+    suspend fun deleteJointWindow(roleId: String, windowId: String)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putJointSources(rows: List<StoredJointSource>)
+    @Query("SELECT * FROM life_joint_candidate WHERE roleId=:roleId ORDER BY id")
+    suspend fun jointCandidates(roleId: String): List<StoredJointCandidate>
+    @Query("DELETE FROM life_joint_candidate WHERE roleId=:roleId AND id=:id")
+    suspend fun deleteJointCandidate(roleId: String, id: String)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putJointCandidate(row: StoredJointCandidate)
 }
 
 data class LifeRunSummary(val mode: String, val status: String, val day: String, val reservedTokens: Int, val actualTokens: Int?)
@@ -66,7 +76,7 @@ private data class LifeArchive(val version: Int = 1, val states: List<LifeState>
     val voice: List<LifeVoice> = emptyList())
 
 /** Separate database: never changes or substitutes the official chat database. */
-@Database(entities = [StoredLifeState::class, LifeRun::class, LifeVoice::class], version = 4, exportSchema = true)
+@Database(entities = [StoredLifeState::class, LifeRun::class, LifeVoice::class, StoredJointSource::class, StoredJointCandidate::class], version = 4, exportSchema = true)
 abstract class LifeDatabase : RoomDatabase() {
     abstract fun dao(): LifeDao
 
@@ -87,6 +97,8 @@ abstract class LifeDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS life_voice (id TEXT NOT NULL PRIMARY KEY, roleId TEXT NOT NULL, runId TEXT NOT NULL, day TEXT NOT NULL, epoch INTEGER NOT NULL, text TEXT NOT NULL, sentAt INTEGER NOT NULL, placeId TEXT, reservedCharacters INTEGER NOT NULL, status TEXT NOT NULL, audioPath TEXT, durationMillis INTEGER, `read` INTEGER NOT NULL, errorCode TEXT)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_life_voice_roleId_day ON life_voice(roleId, day)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS life_joint_source (roleId TEXT NOT NULL, windowId TEXT NOT NULL, messageId TEXT NOT NULL, position INTEGER NOT NULL, digest TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(roleId, windowId, messageId))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS life_joint_candidate (roleId TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(roleId, id))")
             }
         }
         @Volatile private var instance: LifeDatabase? = null
@@ -101,7 +113,9 @@ abstract class LifeDatabase : RoomDatabase() {
 
 class LifeRepository(private val db: LifeDatabase) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    val states: Flow<List<LifeState>> = db.dao().observe().map { rows -> rows.map { decode(it) } }
+    val states: Flow<List<LifeState>> = db.dao().observe().map {
+        db.withTransaction { db.dao().states().map { decode(it) } }
+    }
     val voice: Flow<List<LifeVoice>> = db.dao().observeVoice()
     fun social(roleId: String): Flow<LifeSocialOverview> = states.map { values ->
         val state = values.find { it.roleId == roleId } ?: LifeState(roleId)
@@ -116,11 +130,37 @@ class LifeRepository(private val db: LifeDatabase) {
     fun runs(roleId: String): Flow<List<LifeRunSummary>> = db.dao().observeRuns(roleId).map { runs ->
         runs.map { LifeRunSummary(it.mode, it.status, it.day, it.reservedTokens, it.actualTokens) }
     }
-    private fun decode(row: StoredLifeState): LifeState = json.decodeFromString<LifeState>(row.payload)
-    private suspend fun read(roleId: String) = db.dao().state(roleId)?.let(::decode) ?: LifeState(roleId)
-    private suspend fun write(state: LifeState) = db.dao().put(StoredLifeState(state.roleId, json.encodeToString(LifeState.serializer(), state)))
+    private suspend fun decode(row: StoredLifeState): LifeState {
+        val state = json.decodeFromString<LifeState>(row.payload)
+        val sources = db.dao().jointSources(row.roleId)
+        val windows = sources.groupBy { it.windowId }.map { (id, rows) ->
+            JointWindow(id, rows.map { JointMessageRef(it.messageId, it.digest, it.sequence) })
+        }
+        val candidates = db.dao().jointCandidates(row.roleId).map { json.decodeFromString<JointCandidate>(it.payload) }
+        return state.copy(joint = state.joint.copy(windows = (state.joint.windows + windows).distinctBy { it.id },
+            candidates = (state.joint.candidates + candidates).distinctBy { it.id }))
+    }
+    private suspend fun read(roleId: String) = db.dao().state(roleId)?.let { decode(it) } ?: LifeState(roleId)
+    private suspend fun write(state: LifeState) {
+        val stored = state.copy(joint = state.joint.copy(windows = emptyList(), candidates = emptyList()))
+        db.dao().put(StoredLifeState(state.roleId, json.encodeToString(LifeState.serializer(), stored)))
+        val previous = db.dao().jointSources(state.roleId).groupBy { it.windowId }
+        val desired = state.joint.windows.associate { window -> window.id to window.messages.mapIndexed { index, message ->
+            StoredJointSource(state.roleId, window.id, message.id, index, message.digest, message.sequence)
+        } }
+        (previous.keys + desired.keys).forEach { window ->
+            if (previous[window].orEmpty() != desired[window].orEmpty()) {
+                db.dao().deleteJointWindow(state.roleId, window)
+                if (!desired[window].isNullOrEmpty()) db.dao().putJointSources(desired.getValue(window))
+            }
+        }
+        val oldCandidates = db.dao().jointCandidates(state.roleId).associateBy { it.id }
+        val nextCandidates = state.joint.candidates.associate { it.id to StoredJointCandidate(state.roleId, it.id, json.encodeToString(JointCandidate.serializer(), it)) }
+        oldCandidates.keys.filter { it !in nextCandidates }.forEach { db.dao().deleteJointCandidate(state.roleId, it) }
+        nextCandidates.values.filter { it != oldCandidates[it.id] }.forEach { db.dao().putJointCandidate(it) }
+    }
     suspend fun exportBackup(): String = db.withTransaction {
-        json.encodeToString(LifeArchive.serializer(), LifeArchive(states = db.dao().states().map(::decode), runs = db.dao().allRuns(),
+        json.encodeToString(LifeArchive.serializer(), LifeArchive(states = db.dao().states().map { decode(it) }, runs = db.dao().allRuns(),
             voice = db.dao().allVoice().map { it.copy(audioPath = null, status = "TEXT_ONLY") }))
     }
     /** Used only on a new staging database, before the common atomic restore journal publishes it. */
@@ -141,14 +181,15 @@ class LifeRepository(private val db: LifeDatabase) {
         archive.voice.forEach { require(it.roleId in roles); db.dao().insertVoice(it.copy(audioPath = null, status = "TEXT_ONLY")) }
     }
     suspend fun snapshot(roleId: String, now: Long): String = db.withTransaction {
-        val state = read(roleId)
+        // Foreground snapshots never load full-history joint indexes or evidence bodies.
+        val state = db.dao().state(roleId)?.let { json.decodeFromString<LifeState>(it.payload) } ?: LifeState(roleId)
         if (!state.enabled) return@withTransaction ""
         val advanced = EventEngine.advance(state, now)
-        if (advanced != state) write(advanced)
+        if (advanced != state) db.dao().put(StoredLifeState(roleId, json.encodeToString(LifeState.serializer(), advanced)))
         StateSnapshotBuilder.build(advanced, now)
     }
     suspend fun jointSnapshot(roleId: String, now: Long): String = db.withTransaction {
-        val state = read(roleId)
+        val state = db.dao().state(roleId)?.let { json.decodeFromString<LifeState>(it.payload) } ?: LifeState(roleId)
         if (state.enabled) JointEngine.injection(state.joint, now) else ""
     }
     suspend fun change(roleId: String, transform: (LifeState) -> LifeState): LifeState = db.withTransaction {
@@ -197,7 +238,7 @@ class LifeRepository(private val db: LifeDatabase) {
                 val used = db.dao().allVoice().filter { it.roleId == run.roleId && it.day == run.day }.sumOf { it.reservedCharacters.toLong() }
                 if (state.configuration.voiceEnabled && used + voiceText.length <= state.configuration.voiceDailyCharacters) {
                     val now = System.currentTimeMillis()
-                    val place = state.events.find { it.status == EventStatus.RUNNING && it.category != "FREE_WINDOW" }?.placeId
+                    val place = state.events.find { it.status == EventStatus.RUNNING && it.category != "FREE_WINDOW" && it.startsAt <= now && now < it.endsAt }?.placeId
                     db.dao().insertVoice(LifeVoice("${run.id}:voice", run.roleId, run.id, run.day, run.epoch, voiceText, now, place, voiceText.length))
                 }
             }
@@ -239,7 +280,11 @@ class LifeRepository(private val db: LifeDatabase) {
                 require(run.mode == "FAST_MONTH" && monthlySummary.length in 1..2000 && events.isEmpty())
                 state = state.copy(monthlySummary = monthlySummary)
             }
-            events.forEach { state = EventEngine.acceptPlannedEvent(state, run.epoch, run.configVersion, it) }
+            events.forEach { event ->
+                if (event.sharedBackground && state.events.none { it.id == event.id })
+                    require(run.mode == "MAIN_ACTION" && state.configuration.sharedBackgroundEnabled && event.outcome == null)
+                state = EventEngine.acceptPlannedEvent(state, run.epoch, run.configVersion, event)
+            }
             write(state)
         }
         db.dao().update(run.copy(actualTokens = actualTokens, status = if (valid) "COMPLETED" else "STALE"))

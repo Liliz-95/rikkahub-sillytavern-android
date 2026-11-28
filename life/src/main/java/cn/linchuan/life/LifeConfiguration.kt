@@ -61,6 +61,9 @@ data class LifeSlot(val mode: LifeMode, val at: Long, val day: String) {
 }
 
 object LifeTaskClock {
+    fun mergeReflection(state: LifeState, now: Long): Boolean = nextAction(state, now)?.let {
+        it - now <= state.configuration.reflectMergeMinutes * 60000L
+    } ?: false
     fun nextAction(state: LifeState, now: Long): Long? {
         val zone = ZoneId.of(state.configuration.zoneId)
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
@@ -106,7 +109,13 @@ object LifeTaskClock {
         }.minBy { it.at }
     }
 
-    fun configure(state: LifeState, configuration: LifeConfiguration): LifeState =
-        if (configuration == state.configuration) state else state.copy(configuration = configuration,
-            configVersion = state.configVersion + 1, epoch = state.epoch + 1)
+    fun configure(state: LifeState, configuration: LifeConfiguration): LifeState {
+        if (configuration == state.configuration) return state
+        val revoke = state.configuration.sharedBackgroundEnabled && (!configuration.sharedBackgroundEnabled ||
+            configuration.sharedBackgroundScope != state.configuration.sharedBackgroundScope)
+        return state.copy(configuration = configuration, configVersion = state.configVersion + 1, epoch = state.epoch + 1,
+            events = if (revoke) state.events.map {
+                if (it.sharedBackground && it.status in setOf(EventStatus.PLANNED, EventStatus.RUNNING)) it.copy(status = EventStatus.CANCELLED) else it
+            } else state.events)
+    }
 }

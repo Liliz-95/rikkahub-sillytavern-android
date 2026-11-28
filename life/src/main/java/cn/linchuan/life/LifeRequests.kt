@@ -42,7 +42,7 @@ object LifeRequests {
         val places = state.configuration.places.joinToString("\n") { "${it.id}: ${it.name}（${it.address}，GCJ-02 ${it.longitude},${it.latitude}）" }
         val body = when (mode) {
             LifeMode.FAST_JOINT -> "仅判断这些共同事项证据，不决策、不读取其他生活记录：\n$selectedEvidence"
-            LifeMode.MAIN_REFLECT -> summaries + "\n指定评价证据：\n" + selectedEvidence
+            LifeMode.MAIN_REFLECT -> if (selectedEvidence.isNotBlank() || state.subjective.pending.isNotEmpty()) "" else summaries
             else -> summaries + "\n经用户选择的高德真实地点：\n" + places + "\n必要世界摘要：\n" +
                 state.configuration.worldSummary + "\n此前月度模型整理（非原始事实）：\n" + state.monthlySummary + "\n" + selectedEvidence
         }
@@ -58,14 +58,16 @@ object LifeRequests {
             (if (mode == LifeMode.MAIN_ACTION) "\n已有共同事项（避免重复提出）：\n" + JointEngine.injection(state.joint, now) else "") else ""
         val shared = if (mode == LifeMode.MAIN_ACTION && state.configuration.sharedBackgroundEnabled)
             "\n用户授权的虚拟共同背景范围：${state.configuration.sharedBackgroundScope}。仅可在此范围内形成模拟背景，不代表真实用户行为、同地位置或对任何新提议的同意。不增加唤醒。\n" else ""
-        val boundedBody = experience + shared + body + preferredWindows + (if (fastDetails.isNotBlank()) "\n仅快速规划可见的待发生安排详情：\n$fastDetails" else "") +
+        val critical = if (mode == LifeMode.MAIN_REFLECT) "当前UTC毫秒=$now；角色时区=${state.configuration.zoneId}\n" + experience +
+            (if (selectedEvidence.isNotBlank()) "\n指定评价证据：\n$selectedEvidence" else "") else experience
+        val remainder = shared + body + preferredWindows + (if (fastDetails.isNotBlank()) "\n仅快速规划可见的待发生安排详情：\n$fastDetails" else "") +
             (if (offers.isNotBlank()) "\n可选模拟环境机会（尚未接受，由你自主选择，可忽略，不额外唤醒）：\n$offers" else "")
-        if (mode == LifeMode.FAST_JOINT || mode == LifeMode.MAIN_REFLECT ||
-            (mode == LifeMode.MAIN_ACTION && state.subjective.pending.isNotEmpty())) {
-            require(boundedBody.length <= maxContextChars) { "所选证据超过上下文预算；证据保留待处理，请缩小选择或提高预算" }
+        require(critical.length <= maxContextChars && (mode != LifeMode.FAST_JOINT || remainder.length <= maxContextChars)) {
+            "所选证据超过上下文预算；证据保留待处理，请缩小选择或提高预算"
         }
         val context = if (mode == LifeMode.FRONT_CHAT) StateSnapshotBuilder.build(state, now) else
-            (if (boundedBody.length > maxContextChars) "以下片段受预算截断，不代表全部历史。\n$boundedBody" else boundedBody).take(maxContextChars)
+            critical + (if (critical.length + remainder.length > maxContextChars)
+                "以下补充片段受预算截断，不代表全部历史。\n$remainder" else remainder).take(maxContextChars - critical.length)
         val system = when (mode) {
             LifeMode.FRONT_CHAT -> "只感知模拟生活状态，不运行或写入生活。"
             LifeMode.MAIN_ACTION -> "你在独立的模拟生活行动窗口中自主决策，包括周末与其他非刚性自由安排。机会不等于承诺，可以不采取行动。输出结构化计划，不执行真实操作，不新增唤醒。"

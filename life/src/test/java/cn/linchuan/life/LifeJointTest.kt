@@ -6,6 +6,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LifeJointTest {
+    @Test fun hugeCandidateKeepsCanonicalReferencesAndDigestWithoutOversizeBlob() {
+        val indexed = JointEngine.index(state(), "w", listOf(JointMessage("large", "USER", "画展" + "x".repeat(100000))), 100)
+        val candidate = indexed.candidates.single()
+        assertEquals(listOf("large"), candidate.hitIds)
+        assertTrue(candidate.deferredCharacters > 40000)
+        assertEquals("large", candidate.evidence.single().id)
+        assertTrue(candidate.evidence.single().digest.isNotBlank())
+        assertTrue(candidate.evidence.single().text.isEmpty())
+        assertTrue(JointEngine.batch(indexed, 50000).isEmpty())
+        assertEquals(0L, indexed.cursor)
+    }
+    @Test fun restoringWindowBaselineDoesNotCountOldHistoryOrForceCall() {
+        val baseline = JointEngine.index(state(), "old-window", messages(100), 100, baseline = true)
+        assertEquals(0L, baseline.sequence)
+        assertTrue(baseline.candidates.isEmpty())
+        assertFalse(JointEngine.due(baseline, 99999999))
+        val next = JointEngine.index(baseline, "old-window", messages(100) + JointMessage("new", "USER", "画展"), 200)
+        assertEquals(1L, next.sequence)
+        assertFalse(JointEngine.due(next, 200))
+        assertEquals(listOf("new"), next.candidates.single().hitIds)
+    }
     private fun state() = JointState(items = listOf(JointItem("i", JointKind.DECISION, "我想周末一起看展", "有兴趣", "想听听你的意见", 0, 99999999,
         "未回复就暂不安排", keywords = listOf("Ａ B展", "画展"))))
     private fun messages(count: Int, hit: Int = 6) = (0 until count).map {

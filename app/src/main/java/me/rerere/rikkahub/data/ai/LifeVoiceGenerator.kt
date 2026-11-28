@@ -35,7 +35,7 @@ object LifeVoiceGenerator {
             withTimeout(60000) {
                 var size = 0L
                 file.outputStream().use { stream ->
-                    TTSManager(context).generateSpeech(provider, TTSRequest(voice.text)).collect { chunk ->
+                    GlobalContext.get().get<TTSManager>().generateSpeech(provider, TTSRequest(voice.text)).collect { chunk ->
                         size += chunk.data.size
                         require(size <= 10 * 1024 * 1024) { "VOICE_AUDIO_TOO_LARGE" }
                         stream.write(chunk.data)
