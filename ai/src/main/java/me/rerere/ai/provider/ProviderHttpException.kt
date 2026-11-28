@@ -1,7 +1,6 @@
 package me.rerere.ai.provider
 
 import okhttp3.Headers
-import java.io.IOException
 import java.util.Locale
 
 enum class ProviderRejection(val detail: String) {
@@ -18,7 +17,7 @@ enum class ProviderRejection(val detail: String) {
 
 /** Typed metadata lets background diagnostics retain HTTP status/identity without storing response text. */
 class ProviderHttpException(val statusCode: Int, val requestId: String?, val rejection: ProviderRejection,
-    message: String) : IOException(message) {
+    message: String) : Exception(message) {
     companion object {
         fun from(status: Int, headers: Headers, body: String, privateContent: Boolean): ProviderHttpException {
             val text = body.lowercase(Locale.ROOT)

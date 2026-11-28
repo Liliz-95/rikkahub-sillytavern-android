@@ -4,6 +4,8 @@ import cn.linchuan.life.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.agent.RetryPolicy
+import me.rerere.ai.agent.withRetry
 import me.rerere.ai.provider.*
 import me.rerere.ai.provider.providers.openai.OpenAIProvider
 import okhttp3.*
@@ -73,8 +75,10 @@ class LifeReasoningCompatibilityTest {
         val model = Model(modelId = "future-vendor/reasoner", abilities = listOf(ModelAbility.REASONING))
         val envelope = request.providerEnvelope(model, LifeRun("test", "role", "day", "FAST_DAY", 0, 0, 1000))
         try {
-            OpenAIProvider(client).generateText(ProviderSetting.OpenAI(baseUrl = "https://relay.example.invalid/v1", apiKey = "synthetic"),
-                envelope.messages, envelope.params)
+            withRetry(RetryPolicy.NETWORK.copy(initialDelay = kotlin.time.Duration.ZERO)) {
+                OpenAIProvider(client).generateText(ProviderSetting.OpenAI(baseUrl = "https://relay.example.invalid/v1", apiKey = "synthetic"),
+                    envelope.messages, envelope.params)
+            }
             fail("Expected typed rejection")
         } catch (error: ProviderHttpException) {
             assertEquals(400, error.statusCode)
@@ -91,6 +95,7 @@ class LifeReasoningCompatibilityTest {
             403 to ProviderRejection.HTTP_FORBIDDEN, 429 to ProviderRejection.HTTP_RATE_LIMIT,
             500 to ProviderRejection.HTTP_PROVIDER_FAILURE).forEach { (status, expected) ->
             assertEquals(expected, ProviderHttpException.from(status, headers, "fixture error", true).rejection)
+            assertFalse(RetryPolicy.NETWORK.retryOn(ProviderHttpException.from(status, headers, "fixture error", true)))
         }
     }
 }
