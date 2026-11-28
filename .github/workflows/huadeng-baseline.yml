@@ -1,0 +1,47 @@
+name: Huadeng upstream baseline
+on:
+  workflow_dispatch:
+  push:
+    branches: [baseline/e5006f3]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: ./.github/actions/setup-android-native
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Database schema and migrations
+        run: |
+          python tools/generate_db_schema.py --check
+          python tools/verify_db_migrations.py
+      - name: Unit tests
+        id: tests
+        continue-on-error: true
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest -x :web:buildWebUi --stacktrace
+      - name: Android lint
+        id: lint
+        continue-on-error: true
+        run: ./gradlew :app:lintDebug -x :web:buildWebUi --stacktrace
+      - name: Upload original reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: huadeng-e5006f3-baseline-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.xml
+            app/build/reports/lint-results-debug.txt
