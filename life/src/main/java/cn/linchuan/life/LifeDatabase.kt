@@ -7,11 +7,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.Serializable
 
 @Entity(tableName = "life_state")
 data class StoredLifeState(@PrimaryKey val roleId: String, val payload: String)
 
 @Entity(tableName = "life_run", indices = [Index(value = ["roleId", "day"])])
+@Serializable
 data class LifeRun(
     @PrimaryKey val id: String,
     val roleId: String,
@@ -21,7 +23,8 @@ data class LifeRun(
     val configVersion: Long,
     val reservedTokens: Int,
     val actualTokens: Int? = null,
-    val status: String = "RESERVED"
+    val status: String = "RESERVED",
+    @ColumnInfo(defaultValue = "''") val privateInput: String = ""
 )
 
 @Dao
@@ -35,24 +38,36 @@ interface LifeDao {
     suspend fun runs(roleId: String, day: String): List<LifeRun>
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insert(run: LifeRun)
     @Update suspend fun update(run: LifeRun)
+    @Query("SELECT * FROM life_run") suspend fun allRuns(): List<LifeRun>
 }
 
+@Serializable
+private data class LifeArchive(val version: Int = 1, val states: List<LifeState>, val runs: List<LifeRun>)
+
 /** Separate database: never changes or substitutes the official chat database. */
-@Database(entities = [StoredLifeState::class, LifeRun::class], version = 2, exportSchema = true)
+@Database(entities = [StoredLifeState::class, LifeRun::class], version = 3, exportSchema = true)
 abstract class LifeDatabase : RoomDatabase() {
     abstract fun dao(): LifeDao
 
     companion object {
+        const val NAME = "linchuan-life.db"
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS life_run (id TEXT NOT NULL PRIMARY KEY, roleId TEXT NOT NULL, day TEXT NOT NULL, mode TEXT NOT NULL, epoch INTEGER NOT NULL, configVersion INTEGER NOT NULL, reservedTokens INTEGER NOT NULL, actualTokens INTEGER, status TEXT NOT NULL)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_life_run_roleId_day ON life_run(roleId, day)")
             }
         }
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE life_run ADD COLUMN privateInput TEXT NOT NULL DEFAULT ''")
+            }
+        }
         @Volatile private var instance: LifeDatabase? = null
+        fun open(context: Context, name: String): LifeDatabase =
+            Room.databaseBuilder(context.applicationContext, LifeDatabase::class.java, name)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
         fun get(context: Context): LifeDatabase = instance ?: synchronized(this) {
-            instance ?: Room.databaseBuilder(context.applicationContext, LifeDatabase::class.java, "linchuan-life.db")
-                .addMigrations(MIGRATION_1_2).build().also { instance = it }
+            instance ?: open(context, NAME).also { instance = it }
         }
     }
 }
@@ -63,6 +78,31 @@ class LifeRepository(private val db: LifeDatabase) {
     private fun decode(row: StoredLifeState): LifeState = json.decodeFromString<LifeState>(row.payload)
     private suspend fun read(roleId: String) = db.dao().state(roleId)?.let(::decode) ?: LifeState(roleId)
     private suspend fun write(state: LifeState) = db.dao().put(StoredLifeState(state.roleId, json.encodeToString(LifeState.serializer(), state)))
+    suspend fun exportBackup(): String = db.withTransaction {
+        json.encodeToString(LifeArchive.serializer(), LifeArchive(states = db.dao().states().map(::decode), runs = db.dao().allRuns()))
+    }
+    /** Used only on a new staging database, before the common atomic restore journal publishes it. */
+    suspend fun importBackup(contents: String) = db.withTransaction {
+        val archive = json.decodeFromString<LifeArchive>(contents)
+        require(archive.version == 1)
+        require(archive.states.map { it.roleId }.distinct().size == archive.states.size)
+        require(archive.runs.map { it.id }.distinct().size == archive.runs.size)
+        require(db.dao().states().isEmpty() && db.dao().allRuns().isEmpty())
+        val roles = archive.states.map { it.roleId }.toSet()
+        archive.runs.forEach { run ->
+            require(run.roleId in roles && run.reservedTokens > 0 && (run.actualTokens ?: 0) >= 0)
+            require(run.mode in LifeMode.entries.map { it.name })
+            db.dao().insert(run)
+        }
+        archive.states.forEach { write(it.copy(enabled = false, epoch = it.epoch + 1)) }
+    }
+    suspend fun snapshot(roleId: String, now: Long): String = db.withTransaction {
+        val state = read(roleId)
+        if (!state.enabled) return@withTransaction ""
+        val advanced = EventEngine.advance(state, now)
+        if (advanced != state) write(advanced)
+        StateSnapshotBuilder.build(advanced, now)
+    }
     suspend fun change(roleId: String, transform: (LifeState) -> LifeState): LifeState = db.withTransaction {
         transform(read(roleId)).also { require(it.roleId == roleId); write(it) }
     }

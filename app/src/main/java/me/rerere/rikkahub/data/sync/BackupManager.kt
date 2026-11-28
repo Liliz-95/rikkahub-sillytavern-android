@@ -57,6 +57,10 @@ class BackupManager(
                     val snapshot = File(staging, SQLiteConfiguration.DATABASE_NAME)
                     createDatabaseSnapshot(snapshot)
                     addFile(zip, snapshot, DatabaseBackup.ARCHIVE_DATABASE)
+                    zip.putNextEntry(ZipEntry("life/state.json"))
+                    val lifeBackup = cn.linchuan.life.LifeRepository(cn.linchuan.life.LifeDatabase.get(context)).exportBackup()
+                    zip.write(lifeBackup.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
                 }
                 if (includeFiles) {
                     for (folder in ATTACHMENT_FOLDERS) {
@@ -99,6 +103,8 @@ class BackupManager(
                     val payload = File(staging, "payload")
                     val stagedDatabase = File(payload, "database/${SQLiteConfiguration.DATABASE_NAME}")
                     val stagedWal = File(stagedDatabase.path + "-wal")
+                    val stagedLife = File(payload, "database/${cn.linchuan.life.LifeDatabase.NAME}")
+                    val lifeJson = File(staging, "life-state.json")
                     val seen = mutableSetOf<String>()
                     var restoredEntries = 0
                     ZipFile(archive).use { zip ->
@@ -110,6 +116,7 @@ class BackupManager(
                                 DatabaseBackup.ARCHIVE_DATABASE -> if (includeDatabase) stagedDatabase else null
                                 DatabaseBackup.WAL -> if (includeDatabase) stagedWal else null
                                 DatabaseBackup.SHM -> null // Rebuilt by SQLite; never restore shared-memory state.
+                                "life/state.json" -> if (includeDatabase) lifeJson else null
                                 else -> if (includeFiles && isAttachment(entry.name)) {
                                     PendingRestore.resolveInside(File(payload, "files"), entry.name)
                                 } else {
@@ -144,6 +151,17 @@ class BackupManager(
                     }
 
                     val settingsFile = File(staging, "settings.json")
+                    if (lifeJson.exists()) {
+                        check(stagedLife.parentFile!!.isDirectory || stagedLife.parentFile!!.mkdirs())
+                        val life = cn.linchuan.life.LifeDatabase.open(context, stagedLife.absolutePath)
+                        try {
+                            val repository = cn.linchuan.life.LifeRepository(life)
+                            // Restore history, but never resume old callbacks or enable paid requests automatically.
+                            repository.importBackup(lifeJson.readText())
+                            DatabaseBackup.checkpoint(life.openHelper.writableDatabase)
+                        } finally { life.close() }
+                        DatabaseBackup.removeSidecars(stagedLife)
+                    }
                     if (settingsFile.exists()) {
                         val migrated = SettingsJsonMigrator.migrate(settingsFile.readText())
                         val settings = json.decodeFromString<Settings>(migrated)
@@ -223,6 +241,7 @@ class BackupManager(
             root = File(context.noBackupFilesDir, "backup-restore"),
             databaseFile = context.getDatabasePath(SQLiteConfiguration.DATABASE_NAME),
             filesDir = context.filesDir,
+            extraDatabaseNames = setOf(cn.linchuan.life.LifeDatabase.NAME),
         )
 
         /** Must finish before Koin, Room, SettingsStore or any background consumers are initialized. */

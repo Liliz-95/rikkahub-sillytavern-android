@@ -14,7 +14,7 @@ class LifePersistenceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase("life-test.db")
         fun open() = Room.databaseBuilder(context, LifeDatabase::class.java, "life-test.db")
-            .addMigrations(LifeDatabase.MIGRATION_1_2).build()
+            .addMigrations(LifeDatabase.MIGRATION_1_2, LifeDatabase.MIGRATION_2_3).build()
         var db = open()
         var repository = LifeRepository(db)
         repository.change("a") { EventEngine.setEnabled(it, true) }
@@ -52,12 +52,31 @@ class LifePersistenceTest {
         old.version = 1
         old.close()
         val db = Room.databaseBuilder(context, LifeDatabase::class.java, "life-migration-test.db")
-            .addMigrations(LifeDatabase.MIGRATION_1_2).build()
+            .addMigrations(LifeDatabase.MIGRATION_1_2, LifeDatabase.MIGRATION_2_3).build()
         db.openHelper.writableDatabase.query("SELECT payload FROM life_state WHERE roleId='a'").use {
             assertTrue(it.moveToFirst())
             assertTrue(it.getString(0).contains("roleId"))
         }
         db.close()
         context.deleteDatabase("life-migration-test.db")
+    }
+
+    @Test fun logicalBackupRestoresHistoryAndInvalidatesPaidCallbacks() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = Room.inMemoryDatabaseBuilder(context, LifeDatabase::class.java).build()
+        val target = Room.inMemoryDatabaseBuilder(context, LifeDatabase::class.java).build()
+        try {
+            val first = LifeRepository(source)
+            first.change("a") { EventEngine.setEnabled(it, true) }
+            val run = LifeRun("reserved", "a", "2026-11-28", "FAST_DAY", 1, 0, 400, privateInput = "[42]")
+            assertTrue(first.reserve(run, 2, 1000))
+            val copy = LifeRepository(target)
+            copy.importBackup(first.exportBackup())
+            val state = copy.advanceAll(100).single()
+            assertFalse(state.enabled)
+            assertEquals(2L, state.epoch)
+            assertFalse(copy.complete(run.id, 100, emptyList()))
+            assertFalse(copy.reserve(run, 2, 1000))
+        } finally { source.close(); target.close() }
     }
 }

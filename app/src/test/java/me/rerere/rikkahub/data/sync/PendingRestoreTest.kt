@@ -173,5 +173,24 @@ class PendingRestoreTest {
         }
     }
 
+    @Test fun restoresLifeDatabaseWithSharedRollbackAndSidecarProtection() = runBlocking {
+        val life = File(database().parentFile, "linchuan-life.db")
+        write(life, "old life")
+        write(File(life.path + "-wal"), "old life wal")
+        val restore = PendingRestore(File(temporary.root, "restore"), database(),
+            File(temporary.root, "files"), setOf("linchuan-life.db"))
+        val staged = restore.createStagingDirectory()
+        write(File(staged, "payload/database/linchuan-life.db"), "new life")
+        write(File(staged, "settings.json"), "settings")
+        restore.publish(staged)
+        try {
+            restore.apply { throw IOException("settings write failed") }
+            error("Expected rollback")
+        } catch (_: RestoreFailedException) {
+            assertEquals("old life", life.readText())
+            assertEquals("old life wal", File(life.path + "-wal").readText())
+        }
+    }
+
     private class SimulatedProcessDeath : Error()
 }

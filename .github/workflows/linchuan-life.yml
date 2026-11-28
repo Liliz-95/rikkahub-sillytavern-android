@@ -49,6 +49,7 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon :life:testDebugUnitTest --stacktrace --console=plain
+          ./gradlew --no-daemon :app:testGithubDebugUnitTest --tests '*PendingRestoreTest' --stacktrace --console=plain
       - name: Build signed stage APK
         if: inputs.build_apk
         run: ./gradlew --no-daemon :app:assembleGithubDebug --stacktrace --console=plain
@@ -103,3 +104,4 @@ jobs:
             life/build/outputs/androidTest-results/
             life/build/reports/androidTests/
             life/schemas/
+            app/build/test-results/testGithubDebugUnitTest/

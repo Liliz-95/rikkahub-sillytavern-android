@@ -17,6 +17,7 @@ internal class PendingRestore(
     private val root: File,
     private val databaseFile: File,
     private val filesDir: File,
+    private val extraDatabaseNames: Set<String> = emptySet(),
 ) {
     private val pending get() = File(root, "pending")
 
@@ -94,12 +95,14 @@ internal class PendingRestore(
         val entries = paths.map { path ->
             RestoreEntry(path, install = true, hadOriginal = targetFile(path).exists())
         }.toMutableList()
-        if (paths.contains("database/${databaseFile.name}")) {
+        for (databaseName in listOf(databaseFile.name) + extraDatabaseNames) {
+          if (paths.contains("database/$databaseName")) {
             // The new database is standalone. Keep the old DB's sidecars with the old DB only.
             for (suffix in listOf("-wal", "-shm", "-journal")) {
-                val path = "database/${databaseFile.name}$suffix"
+                val path = "database/$databaseName$suffix"
                 entries.add(0, RestoreEntry(path, install = false, hadOriginal = targetFile(path).exists()))
             }
+          }
         }
         return entries
     }
@@ -118,10 +121,10 @@ internal class PendingRestore(
         return when {
             path.startsWith("database/") -> {
                 val name = path.removePrefix("database/")
-                require(name in listOf(
-                    databaseFile.name, databaseFile.name + "-wal",
-                    databaseFile.name + "-shm", databaseFile.name + "-journal"
-                )) {
+                val allowed = (listOf(databaseFile.name) + extraDatabaseNames).flatMap { base ->
+                    listOf(base, "$base-wal", "$base-shm", "$base-journal")
+                }
+                require(name in allowed) {
                     "Invalid restore database path"
                 }
                 File(databaseFile.parentFile, name)
