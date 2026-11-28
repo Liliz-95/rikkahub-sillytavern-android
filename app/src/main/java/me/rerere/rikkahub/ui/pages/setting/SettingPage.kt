@@ -103,7 +103,8 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val launchCount by vm.launchCount.collectAsStateWithLifecycle()
     var showLife by remember { mutableStateOf(false) }
-    if (showLife) LifeTimelineDialog(settings.assistants.map { it.id.toString() to it.name }) { showLife = false }
+    if (showLife) LifeTimelineDialog(settings.assistants.map { it.id.toString() to it.name },
+        settings.providers.filter { it.enabled }.flatMap { provider -> provider.models.map { it.id.toString() to "${provider.name} / ${it.displayName.ifBlank { it.modelId }}" } }) { showLife = false }
     val filesManager: FilesManager = koinInject()
     val localNetworkPermission = rememberLocalNetworkPermissionState()
     val notificationPermission = rememberNotificationPermissionState()

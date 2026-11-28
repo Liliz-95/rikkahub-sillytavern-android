@@ -18,6 +18,7 @@ class LifeModelGateway(private val providers: ProviderManager, private val repos
         val model = settings.findModelById(Uuid.parse(request.modelId))
             ?: error("生活模型未配置")
         val provider = model.findProvider(settings.providers) ?: error("生活模型提供商未配置")
+        require(provider.enabled) { "生活模型提供商已停用" }
         // UTF-8 byte count is a conservative input-token reservation, not an optimistic estimate.
         val reserved = request.system.toByteArray(Charsets.UTF_8).size +
             request.context.toByteArray(Charsets.UTF_8).size + request.maxOutputTokens + 512
@@ -33,7 +34,7 @@ class LifeModelGateway(private val providers: ProviderManager, private val repos
                 sessionId = "life:${run.roleId}:${run.mode}:${run.id}")
         )
         val usage = result.usage
-        val actual = usage?.let { it.promptTokens + it.completionTokens } ?: run.reservedTokens
+        val actual = usage?.let { it.promptTokens + it.completionTokens }?.takeIf { it > 0 } ?: run.reservedTokens
         return repository.complete(run.id, actual, decodeEvents(result.message.toText()))
     }
 }

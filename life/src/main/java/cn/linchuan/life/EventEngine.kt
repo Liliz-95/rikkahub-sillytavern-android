@@ -62,7 +62,8 @@ data class LifeState(
     val epoch: Long = 0,
     val configVersion: Long = 0,
     val lastAdvancedAt: Long = Long.MIN_VALUE,
-    val events: List<LifeEvent> = emptyList()
+    val events: List<LifeEvent> = emptyList(),
+    val configuration: LifeConfiguration = LifeConfiguration()
 ) {
     init {
         require(roleId.isNotBlank() && epoch >= 0 && configVersion >= 0)

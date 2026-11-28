@@ -82,6 +82,7 @@ class RikkaHubApp : Application() {
         }
         this.createNotificationChannel()
         cn.linchuan.life.LifeWorker.recover(this)
+        me.rerere.rikkahub.data.ai.LifeSimulationScheduler.recover(this)
 
         // set cursor window size to 32MB
         DatabaseUtil.setCursorWindowSize(32 * 1024 * 1024)

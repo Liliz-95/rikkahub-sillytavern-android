@@ -18,7 +18,8 @@ object LifeRequests {
         val model = if (main) mainModelId else fastModelId
         require(model.isNotBlank()) { "Configure the selected life model" }
         val visible = EventEngine.visibleEvents(state, now).filter { it.status != EventStatus.CANCELLED }
-        val summaries = visible.joinToString("\n") { "${it.startsAt}-${it.endsAt} ${it.title} ${it.status} ${it.revealedSummary.orEmpty()}" }
+        val summaries = "当前UTC毫秒=$now；角色时区=${state.configuration.zoneId}；以下均为模拟安排与已揭晓事实：\n" +
+            visible.joinToString("\n") { "${it.startsAt}-${it.endsAt} ${it.title} ${it.status} ${it.revealedSummary.orEmpty()}" }
         val context = if (mode == LifeMode.FRONT_CHAT) summaries.take(300) else
             (summaries + "\n" + selectedEvidence).take(maxContextChars)
         val system = when (mode) {
