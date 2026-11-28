@@ -8,7 +8,7 @@ import java.time.ZoneId
 import java.util.Random
 
 @Serializable
-data class NativeLifePlan(val rolls: List<Int> = emptyList(), val events: List<LifeEvent> = emptyList(), val bindings: List<LifeEventBinding> = emptyList())
+data class NativeLifePlan(val rolls: List<Int> = emptyList(), val events: List<LifeEvent> = emptyList(), val bindings: List<LifeEventBinding> = emptyList(), val photoSeed: Long = 0)
 
 /** Template/duration/outcome selection is native and persisted before the one normal model call. */
 object LifeWorkPlanner {

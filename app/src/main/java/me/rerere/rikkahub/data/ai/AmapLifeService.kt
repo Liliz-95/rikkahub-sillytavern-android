@@ -37,6 +37,12 @@ class AmapLifeService(context: Context) {
         return places(call("/v5/place/text", mapOf("keywords" to query, "region" to region, "city_limit" to "true", "page_size" to "5")))
     }
     suspend fun detail(id: String): List<LifePlace> = places(call("/v5/place/detail", mapOf("id" to id)))
+    suspend fun photos(id: String): List<String> {
+        val result=call("/v5/place/detail",mapOf("id" to id,"show_fields" to "photos"))
+        return (result["pois"] as? JsonArray).orEmpty().flatMap { poi ->
+            (poi.jsonObject["photos"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.get("url")?.jsonPrimitive?.contentOrNull }
+        }.take(10)
+    }
     suspend fun geocode(address: String, city: String): JsonObject =
         call("/v3/geocode/geo", mapOf("address" to address, "city" to city))
     suspend fun reverse(longitude: Double, latitude: Double): JsonObject =

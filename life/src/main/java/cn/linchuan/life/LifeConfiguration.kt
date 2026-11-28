@@ -34,7 +34,8 @@ data class LifeConfiguration(
     val voiceDailyCharacters: Int = 2000,
     val worldVersion: Long = 0,
     val mainReasoningLevel: String = "AUTO",
-    val fastReasoningLevel: String = "AUTO"
+    val fastReasoningLevel: String = "AUTO",
+    val media: LifeMediaConfiguration = LifeMediaConfiguration()
 ) {
     init {
         ZoneId.of(zoneId)

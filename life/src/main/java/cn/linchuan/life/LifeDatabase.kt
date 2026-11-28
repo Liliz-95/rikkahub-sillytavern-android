@@ -105,21 +105,24 @@ data class LifeModelResult(val events: List<LifeEvent> = emptyList(), val monthl
     val worldCommands: List<LifeWorldCommand> = emptyList(), val worldBindings: List<LifeEventBinding> = emptyList(),
     val deliveries: List<LifeDeliveryPlan> = emptyList(),
     val followUpProposals: List<LifeFollowUpProposal> = emptyList(), val followUpDecisions: List<LifeFollowUpDecision> = emptyList(),
-    val followUpResponses: List<LifeFollowUpResponse> = emptyList())
+    val followUpResponses: List<LifeFollowUpResponse> = emptyList(),
+    val photoDecisions: List<LifePhotoDecision> = emptyList(), val webSearches: List<LifeWebIntent> = emptyList())
 
 @Serializable
-private data class LifeArchive(val version: Int = 3, val states: List<LifeState>, val runs: List<LifeRun>,
+private data class LifeArchive(val version: Int = 4, val states: List<LifeState>, val runs: List<LifeRun>,
     val voice: List<LifeVoice> = emptyList(), val worlds: List<LifeWorldSave> = emptyList(),
-    val voiceReferences: List<LifeVoiceReference> = emptyList())
+    val voiceReferences: List<LifeVoiceReference> = emptyList(),
+    val photos: List<LifePhoto> = emptyList(), val web: List<LifeWebRecord> = emptyList())
 
 /** Separate database: never changes or substitutes the official chat database. */
 @Database(entities = [StoredLifeState::class, LifeRun::class, LifeVoice::class, StoredJointSource::class, StoredJointCandidate::class,
     StoredLifeWorld::class, StoredLifeAccount::class, StoredLifeLedger::class, StoredLifeOrder::class, StoredLifeStock::class,
     StoredEconomyReceipt::class, StoredLifeTrack::class, StoredLifeProject::class, StoredLifeFollowUp::class,
-    StoredLifeContact::class, StoredLifeIdea::class, StoredLifeBinding::class, LifeVoiceReference::class], version = 6, exportSchema = true)
+    StoredLifeContact::class, StoredLifeIdea::class, StoredLifeBinding::class, LifeVoiceReference::class, StoredLifePhoto::class, StoredLifeWeb::class], version = 7, exportSchema = true)
 abstract class LifeDatabase : RoomDatabase() {
     abstract fun dao(): LifeDao
     abstract fun worldDao(): LifeWorldDao
+    abstract fun mediaDao(): LifeMediaDao
 
     companion object {
         const val NAME = "linchuan-life.db"
@@ -157,10 +160,13 @@ abstract class LifeDatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS life_voice_reference (messageId TEXT NOT NULL PRIMARY KEY, conversationId TEXT NOT NULL, voiceId TEXT NOT NULL, roleId TEXT NOT NULL, text TEXT NOT NULL, sentAt INTEGER NOT NULL)")
             }
         }
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) = LifeMediaSchema.create(db)
+        }
         @Volatile private var instance: LifeDatabase? = null
         fun open(context: Context, name: String): LifeDatabase =
             Room.databaseBuilder(context.applicationContext, LifeDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
         fun get(context: Context): LifeDatabase = instance ?: synchronized(this) {
             instance ?: open(context, NAME).also { instance = it }
         }
@@ -223,12 +229,14 @@ class LifeRepository(private val db: LifeDatabase) {
             voice = db.dao().allVoice().map { voice ->
                 val name = if (includeAudio && voice.status == "READY") voice.audioPath?.let { java.io.File(it).name } else null
                 voice.copy(audioPath = name, status = if (name != null) "READY" else "TEXT_ONLY")
-            }, worlds = LifeWorldRepository(db).exportAll(), voiceReferences = db.dao().voiceReferences()))
+            }, worlds = LifeWorldRepository(db).exportAll(), voiceReferences = db.dao().voiceReferences(),
+            photos = LifeMediaRepository(db).photos().map { it.copy(fileName = if(includeAudio) it.fileName else null) },
+            web = LifeMediaRepository(db).web()))
     }
     /** Used only on a new staging database, before the common atomic restore journal publishes it. */
-    suspend fun importBackup(contents: String, stagedAudio: java.io.File? = null, publishedAudio: java.io.File? = null) = db.withTransaction {
+    suspend fun importBackup(contents: String, stagedAudio: java.io.File? = null, publishedAudio: java.io.File? = null, stagedImages: java.io.File? = null) = db.withTransaction {
         val archive = json.decodeFromString<LifeArchive>(contents)
-        require(archive.version in 1..3)
+        require(archive.version in 1..4)
         require(archive.states.map { it.roleId }.distinct().size == archive.states.size)
         require(archive.runs.map { it.id }.distinct().size == archive.runs.size)
         require(db.dao().states().isEmpty() && db.dao().allRuns().isEmpty() && db.dao().allVoice().isEmpty() && db.worldDao().worlds().isEmpty())
@@ -255,6 +263,7 @@ class LifeRepository(private val db: LifeDatabase) {
             db.dao().putVoiceReference(ref)
         }
         LifeWorldRepository(db).importAll(archive.worlds, roles)
+        LifeMediaRepository(db).restore(archive.photos, archive.web, roles, stagedImages)
     }
     /** Explicit user reset only. Current-day uncertain billing remains, and callbacks lose their epoch. */
     suspend fun resetSimulation(role: String): List<LifeVoice> = db.withTransaction {
@@ -262,6 +271,7 @@ class LifeRepository(private val db: LifeDatabase) {
         val voices=db.dao().allVoice().filter { it.roleId==role }
         val oldWorld=LifeWorldRepository(db).read(role)
         val today=java.time.Instant.now().atZone(java.time.ZoneId.of(state.configuration.zoneId)).toLocalDate().toString()
+        LifeMediaRepository(db).reset(role,today)
         db.worldDao().clearRole(role)
         db.dao().clearRoleVoices(role)
         db.dao().clearRoleVoiceReferences(role)
@@ -347,7 +357,8 @@ class LifeRepository(private val db: LifeDatabase) {
         jointThroughSequence: Long? = null, voiceText: String? = null,
         worldCommands: List<LifeWorldCommand> = emptyList(), worldBindings: List<LifeEventBinding> = emptyList(),
         deliveries: List<LifeDeliveryPlan> = emptyList(), followUpProposals: List<LifeFollowUpProposal> = emptyList(),
-        followUpDecisions: List<LifeFollowUpDecision> = emptyList(), followUpResponses: List<LifeFollowUpResponse> = emptyList()): Boolean = db.withTransaction {
+        followUpDecisions: List<LifeFollowUpDecision> = emptyList(), followUpResponses: List<LifeFollowUpResponse> = emptyList(),
+        photoDecisions: List<LifePhotoDecision> = emptyList(), webSearches: List<LifeWebIntent> = emptyList()): Boolean = db.withTransaction {
         require(actualTokens >= 0)
         val run = db.dao().run(runId) ?: return@withTransaction false
         if (run.status !in setOf("RESERVED", "RUNNING", "RECEIVED")) return@withTransaction false
@@ -355,7 +366,7 @@ class LifeRepository(private val db: LifeDatabase) {
         val valid = state.enabled && state.epoch == run.epoch && state.configVersion == run.configVersion
         if (run.purpose == "DIAGNOSTIC") require(events.isEmpty() && monthlySummary == null && opportunities.isEmpty() &&
             evaluation == null && jointItems.isEmpty() && jointResults.isEmpty() && jointThroughSequence == null && voiceText == null &&
-            worldCommands.isEmpty() && worldBindings.isEmpty() && deliveries.isEmpty() && followUpProposals.isEmpty() && followUpDecisions.isEmpty() && followUpResponses.isEmpty())
+            worldCommands.isEmpty() && worldBindings.isEmpty() && deliveries.isEmpty() && followUpProposals.isEmpty() && followUpDecisions.isEmpty() && followUpResponses.isEmpty() && photoDecisions.isEmpty() && webSearches.isEmpty())
         if (valid && run.purpose != "DIAGNOSTIC") {
             if (voiceText != null) {
                 require(run.mode == "MAIN_ACTION" && voiceText.length in 1..2000)
@@ -428,6 +439,8 @@ class LifeRepository(private val db: LifeDatabase) {
                 if (world != oldWorld) worldRepository.write(oldWorld, world)
                 state = state.copy(nextWorldBoundary = LifeWorldEngine.nextBoundary(world, now))
             }
+            val seed = runCatching { json.parseToJsonElement(run.privateInput).let { (it as? kotlinx.serialization.json.JsonObject)?.get("photoSeed")?.toString()?.toLongOrNull() } }.getOrNull() ?: 0L
+            LifeMediaRepository(db).submit(state,run.id,seed,photoDecisions,webSearches,run.mode,System.currentTimeMillis())
             write(state)
         }
         val knownUsage = if (run.status == "RECEIVED" || !valid) run.actualTokens else actualTokens

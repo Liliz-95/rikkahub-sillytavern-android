@@ -5,7 +5,7 @@ set -euo pipefail
 # Run one explicit class per invocation and retain every raw device report.
 evidence=life/build/verified-androidTest-results
 mkdir -p "$evidence"
-for class in LifePersistenceTest LifeM2PersistenceTest LifeDiagnosticsTest LifeWorldPersistenceTest LifeMailboxPersistenceTest; do
+for class in LifePersistenceTest LifeM2PersistenceTest LifeDiagnosticsTest LifeWorldPersistenceTest LifeMailboxPersistenceTest LifeMediaPersistenceTest; do
   result=0
   ./gradlew --no-daemon :life:connectedDebugAndroidTest \
     "-Pandroid.testInstrumentationRunnerArguments.class=cn.linchuan.life.$class" \

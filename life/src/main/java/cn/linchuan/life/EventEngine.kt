@@ -63,7 +63,8 @@ data class LifeEvent(
     val parentEventId: String? = null,
     val chainId: String? = null,
     val projectId: String? = null, val workTemplateId: String? = null,
-    val projectStageId: String? = null, val projectTrackId: String? = null
+    val projectStageId: String? = null, val projectTrackId: String? = null,
+    val photoCategory: String = "NONE"
 ) {
     init {
         require(id.isNotBlank() && roleId.isNotBlank())

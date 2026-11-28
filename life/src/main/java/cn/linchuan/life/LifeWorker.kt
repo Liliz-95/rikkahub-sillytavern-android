@@ -10,11 +10,13 @@ class LifeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val repository = LifeRepository(LifeDatabase.get(applicationContext))
         repository.expireRuns(now)
         val states = repository.advanceAll(now)
+        externalProcessor?.invoke(applicationContext, states, now)
         states.forEach { schedule(applicationContext, it, now) }
         return Result.success()
     }
 
     companion object {
+        @Volatile var externalProcessor: (suspend (Context,List<LifeState>,Long)->Unit)? = null
         /** WorkManager persists across process death and reboot; no exact alarm, polling or foreground service. */
         fun recover(context: Context) {
             WorkManager.getInstance(context).enqueueUniqueWork("life-recovery", ExistingWorkPolicy.KEEP,

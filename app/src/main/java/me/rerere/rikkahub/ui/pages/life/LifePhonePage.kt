@@ -33,7 +33,7 @@ import kotlin.uuid.Uuid
 
 private val sections = linkedMapOf("home" to "模拟生活", "timeline" to "日程与位置", "wallet" to "钱包与流水",
     "orders" to "购物与物流", "food" to "食材", "culture" to "个人文化档案", "projects" to "工作项目",
-    "contacts" to "虚拟关系", "ideas" to "灵感与愿望", "offers" to "邀约与候选", "mailbox" to "语音信箱")
+    "contacts" to "虚拟关系", "ideas" to "灵感与愿望", "offers" to "邀约与候选", "mailbox" to "语音信箱", "browser" to "浏览记录", "album" to "本地相册", "media-services" to "网络资料服务")
 private fun money(value: Long) = BigDecimal.valueOf(value, 2).toPlainString() + " 元（模拟）"
 private fun stamp(value: Long) = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(value))
 private fun status(value: String) = mapOf("WANTED" to "想开始", "ACTIVE" to "进行中", "FINISHED" to "已完成", "COMPLETED" to "已完成",
@@ -79,6 +79,7 @@ fun LifePhonePage(roleId: String? = null, section: String = "home") {
                     item(onClick = { rules = world?.let { json.encodeToString(it.configuration) } }, headlineContent = { Text("高级模拟规则") }, supportingContent = { Text("模板、进度、经济及候选规则；新规则只影响后续事件。") })
                 } }
             }
+            if(section in setOf("browser","album","media-services")) item { LifeMediaPanel(role,section) }
             if (section == "timeline") items(state?.events.orEmpty().sortedByDescending { it.startsAt }, key = { it.id }) { event ->
                 CardGroup { item(headlineContent = { Text(event.title) }, supportingContent = { Text("${stamp(event.startsAt)} — ${stamp(event.endsAt)}\n${event.revealedDescription.orEmpty()}\n${event.revealedSummary.orEmpty()}") }) }
             }
@@ -137,7 +138,12 @@ fun LifePhonePage(roleId: String? = null, section: String = "home") {
         text={Text("请先通过统一备份保存。将删除此角色生活事件、虚拟账本、兴趣和信箱并暂停生活；聊天引用卡片仍保留。当日模型费用和未知预留继续计入预算，避免重复付费。")},
         confirmButton={TextButton(onClick={clear=false;scope.launch {
             runCatching {
+                val media=LifeMediaRepository(database)
+                val imageNames=media.photos().filter { it.roleId==role }.mapNotNull { it.fileName }.distinct()
                 val removed=repository.resetSimulation(role)
+                val usedImages=media.photos().mapNotNull { it.fileName }.toSet()
+                val imageProcessor=me.rerere.rikkahub.data.ai.LifeMediaProcessor(context)
+                imageNames.filter { it !in usedImages }.forEach { imageProcessor.safeImageFile(it)?.delete() }
                 androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag("life:"+role)
                 val root=File(context.filesDir,"life-voice").canonicalFile
                 removed.forEach { voice ->

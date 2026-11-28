@@ -81,6 +81,7 @@ class RikkaHubApp : Application() {
             modules(appModule, viewModelModule, dataSourceModule, repositoryModule)
         }
         this.createNotificationChannel()
+        cn.linchuan.life.LifeWorker.externalProcessor = { context, states, now -> me.rerere.rikkahub.data.ai.LifeMediaProcessor(context).process(states,now) }
         cn.linchuan.life.LifeWorker.recover(this)
         me.rerere.rikkahub.data.ai.LifeSimulationScheduler.recover(this)
 

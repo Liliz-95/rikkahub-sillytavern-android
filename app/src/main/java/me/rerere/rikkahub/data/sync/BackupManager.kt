@@ -74,7 +74,7 @@ class BackupManager(
                             currentCoroutineContext().ensureActive()
                             // A media result still being downloaded is incomplete and gets renamed when it finishes.
                             if ((folder == FileFolders.MEDIA_CREATION && file.name.endsWith(MediaCreationFiles.PARTIAL_SUFFIX)) ||
-                                (folder == "life-voice" && file.name.endsWith(".partial"))
+                                (folder in setOf("life-voice", "life-images") && file.name.endsWith(".partial"))
                             ) {
                                 continue
                             }
@@ -157,7 +157,7 @@ class BackupManager(
                         try {
                             val repository = cn.linchuan.life.LifeRepository(life)
                             // Restore history, but never resume old callbacks or enable paid requests automatically.
-                            repository.importBackup(lifeJson.readText(), File(payload, "files/life-voice"), File(context.filesDir, "life-voice"))
+                            repository.importBackup(lifeJson.readText(), File(payload, "files/life-voice"), File(context.filesDir, "life-voice"), File(payload, "files/life-images"))
                             DatabaseBackup.checkpoint(life.openHelper.writableDatabase)
                         } finally { life.close() }
                         DatabaseBackup.removeSidecars(stagedLife)
@@ -220,7 +220,7 @@ class BackupManager(
         private const val TAG = "BackupManager"
 
         private val ATTACHMENT_FOLDERS =
-            listOf(FileFolders.UPLOAD, FileFolders.SKILLS, FileFolders.FONTS, FileFolders.MEDIA_CREATION, "life-voice")
+            listOf(FileFolders.UPLOAD, FileFolders.SKILLS, FileFolders.FONTS, FileFolders.MEDIA_CREATION, "life-voice", "life-images")
 
         /** Backed up with their subdirectories; the other folders only contain top-level files. */
         private val NESTED_ATTACHMENT_FOLDERS = setOf(FileFolders.SKILLS, FileFolders.MEDIA_CREATION)

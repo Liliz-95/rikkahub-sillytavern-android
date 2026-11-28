@@ -29,8 +29,8 @@ android {
         applicationId = "cn.linchuan.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 10004
-        versionName = "3.3.1-linchuan-m3"
+        versionCode = 10005
+        versionName = "3.3.1-linchuan-m4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
