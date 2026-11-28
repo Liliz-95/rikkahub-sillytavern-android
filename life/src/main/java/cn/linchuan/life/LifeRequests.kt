@@ -54,8 +54,16 @@ object LifeRequests {
                 "ID=${it.id}，可用UTC毫秒=${it.availableFrom}-${it.expiresAt}：${it.summary}"
             } else ""
         val preferredWindows = if (mode == LifeMode.FAST_DAY) "\n偏好的默认行动时间=${state.configuration.actionTimes}；按实际忙闲给0至3个自由窗口，可少给或不给，不为兴趣另加唤醒。" else ""
-        val boundedBody = body + preferredWindows + (if (fastDetails.isNotBlank()) "\n仅快速规划可见的待发生安排详情：\n$fastDetails" else "") +
+        val experience = if (mode == LifeMode.MAIN_ACTION || mode == LifeMode.MAIN_REFLECT) LifeExperience.context(state) +
+            (if (mode == LifeMode.MAIN_ACTION) "\n已有共同事项（避免重复提出）：\n" + JointEngine.injection(state.joint, now) else "") else ""
+        val shared = if (mode == LifeMode.MAIN_ACTION && state.configuration.sharedBackgroundEnabled)
+            "\n用户授权的虚拟共同背景范围：${state.configuration.sharedBackgroundScope}。仅可在此范围内形成模拟背景，不代表真实用户行为、同地位置或对任何新提议的同意。不增加唤醒。\n" else ""
+        val boundedBody = experience + shared + body + preferredWindows + (if (fastDetails.isNotBlank()) "\n仅快速规划可见的待发生安排详情：\n$fastDetails" else "") +
             (if (offers.isNotBlank()) "\n可选模拟环境机会（尚未接受，由你自主选择，可忽略，不额外唤醒）：\n$offers" else "")
+        if (mode == LifeMode.FAST_JOINT || mode == LifeMode.MAIN_REFLECT ||
+            (mode == LifeMode.MAIN_ACTION && state.subjective.pending.isNotEmpty())) {
+            require(boundedBody.length <= maxContextChars) { "所选证据超过上下文预算；证据保留待处理，请缩小选择或提高预算" }
+        }
         val context = if (mode == LifeMode.FRONT_CHAT) StateSnapshotBuilder.build(state, now) else
             (if (boundedBody.length > maxContextChars) "以下片段受预算截断，不代表全部历史。\n$boundedBody" else boundedBody).take(maxContextChars)
         val system = when (mode) {

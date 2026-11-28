@@ -25,6 +25,7 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.data.ai.LifeJointIndexer
 import java.time.Instant
 import kotlin.uuid.Uuid
 
@@ -35,6 +36,7 @@ class ConversationRepository(
     private val database: AppDatabase,
     private val filesManager: FilesManager,
     private val messageFtsManager: MessageFtsManager,
+    private val lifeIndexer: LifeJointIndexer? = null,
 ) {
     companion object {
         private const val PAGE_SIZE = 20
@@ -323,6 +325,7 @@ class ConversationRepository(
             saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
         }
         messageFtsManager.indexConversation(conversation)
+        indexLife(conversation)
     }
 
     suspend fun updateConversation(conversation: Conversation) {
@@ -335,6 +338,7 @@ class ConversationRepository(
             saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
         }
         messageFtsManager.indexConversation(conversation)
+        indexLife(conversation)
     }
 
     suspend fun deleteConversation(conversation: Conversation) {
@@ -355,6 +359,13 @@ class ConversationRepository(
             )
         }
         filesManager.deleteChatFiles(fullConversation.files)
+        indexLife(fullConversation.copy(messageNodes = emptyList()))
+    }
+
+    private suspend fun indexLife(conversation: Conversation) {
+        try { lifeIndexer?.index(conversation) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { /* Chat commit stays authoritative; the batch worker reconciles source windows. */ }
     }
 
     /** 删除这些节点的收藏，节点从会话里移除后调用 */

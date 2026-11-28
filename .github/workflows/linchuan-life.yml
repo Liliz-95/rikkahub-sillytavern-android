@@ -1,4 +1,4 @@
-name: Linchuan life M1 batch verification
+name: Linchuan life M2 batch verification
 
 on:
   workflow_dispatch:
@@ -88,7 +88,7 @@ jobs:
         if: inputs.build_apk
         uses: actions/upload-artifact@v4
         with:
-          name: linchuan-official-m1-apk
+          name: linchuan-official-m2-apk
           if-no-files-found: error
           path: |
             app/build/outputs/apk/github/debug/*universal*.apk

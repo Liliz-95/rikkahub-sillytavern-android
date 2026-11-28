@@ -24,7 +24,13 @@ data class LifeConfiguration(
     val dailySimulationAt: String = "05:45",
     val actionTimes: List<String> = listOf("10:00", "17:00"),
     val weeklySimulationAt: String = "19:00",
-    val monthlySimulationAt: String = "20:00"
+    val monthlySimulationAt: String = "20:00",
+    val reflectMergeMinutes: Int = 45,
+    val sharedBackgroundEnabled: Boolean = false,
+    val sharedBackgroundScope: String = "",
+    val voiceEnabled: Boolean = false,
+    val voiceProviderId: String = "",
+    val voiceDailyCharacters: Int = 2000
 ) {
     init {
         ZoneId.of(zoneId)
@@ -32,6 +38,9 @@ data class LifeConfiguration(
         require(fastDailyTokens in 0..1000000 && mainDailyTokens in 0..1000000)
         require(maxContextChars in 300..50000 && maxOutputTokens in 1..16384)
         require(worldSummary.length <= 2000 && actionTimes.size <= 3)
+        require(reflectMergeMinutes in 0..180)
+        require(sharedBackgroundScope.length <= 2000 && (!sharedBackgroundEnabled || sharedBackgroundScope.isNotBlank()))
+        require(voiceDailyCharacters in 0..100000 && (!voiceEnabled || voiceProviderId.isNotBlank()))
         val times = listOf(dailySimulationAt, weeklySimulationAt, monthlySimulationAt) + actionTimes
         times.forEach { LocalTime.parse(it) }
         require(times.map { LocalTime.parse(it) }.distinct().size == times.size)
@@ -52,6 +61,19 @@ data class LifeSlot(val mode: LifeMode, val at: Long, val day: String) {
 }
 
 object LifeTaskClock {
+    fun nextAction(state: LifeState, now: Long): Long? {
+        val zone = ZoneId.of(state.configuration.zoneId)
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val dynamic = state.events.filter { it.category == "FREE_WINDOW" && it.status == EventStatus.PLANNED && it.startsAt > now }
+            .minOfOrNull { it.startsAt }
+        val defaults = (0L..7L).flatMap { offset ->
+            val date = today.plusDays(offset)
+            if (state.lastPlannedDay == date.toString()) emptyList() else state.configuration.actionTimes.map {
+                date.atTime(LocalTime.parse(it)).atZone(zone).toInstant().toEpochMilli()
+            }
+        }.filter { it > now }.minOrNull()
+        return listOfNotNull(dynamic, defaults).minOrNull()
+    }
     fun nextModelSlot(state: LifeState, now: Long): LifeSlot {
         val zone = ZoneId.of(state.configuration.zoneId)
         val day = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().toString()

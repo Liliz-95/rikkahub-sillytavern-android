@@ -278,6 +278,10 @@ private fun ChatListNormal(
     // 聊天选择
     val selectedItems = selectionState.selectedItems
     var showExportSheet by remember { mutableStateOf(false) }
+    var experienceMessageId by remember(conversation.id) { mutableStateOf<Uuid?>(null) }
+    experienceMessageId?.let { messageId ->
+        LifeExperienceSelectionDialog(conversation, messageId) { experienceMessageId = null }
+    }
 
     // 自动跟随键盘滚动
     ImeLazyListAutoScroller(lazyListState = state)
@@ -374,6 +378,7 @@ private fun ChatListNormal(
                     ) {
                         ChatMessage(
                             node = node,
+                            onEvaluateExperience = { experienceMessageId = node.currentMessage.id },
                             model = node.currentMessage.modelId?.let(modelById::get)
                                 ?: node.currentMessage.snapshotModel(),
                             assistant = assistant,

@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
@@ -28,25 +29,37 @@ private data class PlannedLifeActivity(val title: String, val startsAt: Long, va
     val outcomeSlot: Int? = null, val outcomeSummary: String? = null,
     val placeId: String? = null, val travelMode: String = "walking", val existingEventId: String? = null,
     val category: String = "ACTIVITY", val kind: LifeActivityType = LifeActivityType.OTHER,
-    val rigid: Boolean = false, val opportunityId: String? = null)
+    val rigid: Boolean = false, val opportunityId: String? = null, val important: Boolean = false,
+    val sharedBackground: Boolean = false)
+
+@Serializable
+private data class MainLifeOutput(val activities: List<PlannedLifeActivity> = emptyList(),
+    val evaluation: ExperienceDecision? = null, val jointItems: List<JointItem> = emptyList(), val voiceText: String? = null)
 
 /** Finite scheduled model windows. This never runs a foreground chat or any real-world tool. */
 class LifeSimulationWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val roleId = inputData.getString("role") ?: return Result.failure()
+        val mode = LifeMode.entries.find { it.name == inputData.getString("mode") } ?: return Result.failure()
         val repository = LifeRepository(LifeDatabase.get(applicationContext))
         val now = System.currentTimeMillis()
-        val state = repository.advanceAll(now).find { it.roleId == roleId } ?: return Result.success()
+        var state = repository.advanceAll(now, enqueueReflections = mode != LifeMode.MAIN_ACTION).find { it.roleId == roleId } ?: return Result.success()
         try {
             if (!state.enabled || state.epoch != inputData.getLong("epoch", -1)) return Result.success()
             val scheduled = inputData.getLong("scheduled", 0)
-            val mode = LifeMode.valueOf(inputData.getString("mode") ?: return Result.failure())
-            require(mode in setOf(LifeMode.FAST_DAY, LifeMode.FAST_WEEK, LifeMode.FAST_MONTH, LifeMode.MAIN_ACTION))
+            require(mode in setOf(LifeMode.FAST_DAY, LifeMode.FAST_WEEK, LifeMode.FAST_MONTH, LifeMode.MAIN_ACTION, LifeMode.MAIN_REFLECT))
             // Delayed action windows are skipped, never replayed in a burst after reboot/Doze.
             if (now < scheduled) return Result.retry()
             val currentDay = Instant.ofEpochMilli(now).atZone(ZoneId.of(state.configuration.zoneId)).toLocalDate().toString()
             if (mode == LifeMode.MAIN_ACTION && now - scheduled > TimeUnit.HOURS.toMillis(1)) return Result.success()
-            if (mode != LifeMode.MAIN_ACTION && inputData.getString("day") != currentDay) return Result.success()
+            if (fastMode(mode) && inputData.getString("day") != currentDay) return Result.success()
+            if (mode == LifeMode.MAIN_ACTION) state = repository.change(roleId) { LifeExperience.enqueueEvents(it, now, minimum = 1, deferred = true) }
+            if (mode == LifeMode.MAIN_REFLECT && state.subjective.pending.isEmpty()) return Result.success()
+            val experienceId = inputData.getString("experience")
+            if (mode == LifeMode.MAIN_REFLECT && experienceId != null) {
+                val selected = state.subjective.pending.find { it.id == experienceId } ?: return Result.success()
+                state = state.copy(subjective = state.subjective.copy(pending = listOf(selected) + state.subjective.pending.filterNot { it.id == experienceId }))
+            }
             if (mode == LifeMode.MAIN_ACTION && state.events.any {
                 it.status == EventStatus.RUNNING && it.category != "FREE_WINDOW" && it.startsAt <= now && now < it.endsAt
             }) return Result.success()
@@ -56,7 +69,7 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
             if (config.mainModelId.isBlank() || config.fastModelId.isBlank()) return Result.success()
             val request = LifeRequests.build(mode, config.mainModelId, config.fastModelId, assistant.systemPrompt,
                 state, now, maxContextChars = config.maxContextChars, maxOutputTokens = config.maxOutputTokens)
-            val contract = (if (mode == LifeMode.FAST_MONTH) "\n只返回JSON对象{\"summary\":\"最多2000字的已发生事实摘要及可能环境机会\"}，机会不当作已发生，不作新决定、不写入活动或偏好。" else
+            val contract = (if (mode == LifeMode.MAIN_REFLECT) "" else if (mode == LifeMode.FAST_MONTH) "\n只返回JSON对象{\"summary\":\"最多2000字的已发生事实摘要及可能环境机会\"}，机会不当作已发生，不作新决定、不写入活动或偏好。" else
                 "\n只返回 JSON 数组，每项为 title、startsAt、endsAt（UTC毫秒），可选 placeId、travelMode(walking/driving/transit)。placeId只可用提供的已验证地点ID，地点未知则为null。路线时间由程序核验，安排须留出通勤空档。最多16项，只能安排未来事件，不能覆盖已有承诺。可以返回空数组。不填写情绪或真实用户位置。不执行购物、设备操作或健康读取。"
                 ) + "\nkind使用WORK/MEETING/MEAL/SLEEP/EXERCISE/TRAVEL/LEISURE/SOCIAL/ERRAND/OTHER，程序仅以中性模板标题提前展示，模型title详情在事件结束前保密。" +
                 (if (mode == LifeMode.FAST_DAY) "\n按当天忙闲同时输出0至3个自由窗口，category=FREE_WINDOW，不能与固定活动重叠；这些窗口决定主模型何时可以行动，不得为兴趣或购物另增唤醒。其他事件category=ACTIVITY。新活动安排在当前时间至少一分钟以后。" else "") +
@@ -65,14 +78,21 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
             val privateInput = Json.encodeToString(rolls)
             val needsOutcome = state.events.filter { it.status == EventStatus.PLANNED && it.category == "ACTIVITY" && it.outcome == null && it.startsAt >= now }.map { it.id }
             val diceContract = if (rolls.isNotEmpty()) "\n本地骰子槽(索引从0)=$privateInput。需要客观随机结果的事件可绑定唯一 outcomeSlot，并输出 outcomeSummary，按${config.outcomeWeights.weights}档位概率叙述。已有计划可使用existingEventId绑定结果，只允许这些ID：$needsOutcome，保持title、起止及placeId完全不变，不重复创建承诺。不得选择重掷，日常吃饭睡眠及亲密背景无须骰子。结果只入隐藏字段，title只写中性安排。" else ""
-            val bounded = request.copy(system = request.system + contract,
+            val subjectiveContract = if (mode in setOf(LifeMode.MAIN_ACTION, LifeMode.MAIN_REFLECT))
+                "\n只返回JSON对象{\"activities\":[],\"evaluation\":null,\"jointItems\":[]}。activities使用前述活动字段，可标important=true。evaluation仅在存在待评价requestId时填写：{requestId,expectedVersion,mood(0..100或null),intimacy(0..100或null),reason,preferences:[{id,description,reason}]}，expectedVersion须等于提供的主观状态版本。主观自由评价，不按固定表加减，不因用户拒绝或不在线惩罚。偏好可自主调整但不可改写已发生事实或既有承诺。共同事项jointItems最多3条：{id,kind:DECISION/NOTICE/SHARE,summary(第一人称),reason,ownWish,createdAt,expiresAt,fallback,options:[],keywords:[]}，时间UTC毫秒，未回应处理不得假设对方同意，完成沟通不等于执行交易。" +
+                    (if (mode == LifeMode.MAIN_REFLECT) "\n本次仅评价，activities和jointItems必须为空，不进行行动或购物。" else "\n可一并评价已有经历后自主行动，评价不取代本次行动。") else ""
+            val voiceContract = (if (mode == LifeMode.MAIN_ACTION && config.voiceEnabled)
+                "\n你可以自主决定是否留下一条模拟语音留言，不设频率要求。需要时在对象中添加voiceText（1..2000字），否则为null；只在本窗口生成，不发送真实通信，不写入聊天。" else "\n本次不生成语音留言，voiceText须为null。") +
+                "\n共同背景活动仅在已授权范围内可设sharedBackground=true。" +
+                (if (mode == LifeMode.MAIN_ACTION) "\n没有待评价经历时，也可自主审视自己的状态或偏好；此时evaluation.requestId填SELF，不结算任何生活事件，不推断用户未表达的情绪。" else "")
+            val bounded = request.copy(system = request.system + contract + subjectiveContract + voiceContract,
                 context = request.context + diceContract)
             val reserved = bounded.system.toByteArray().size + bounded.context.toByteArray().size + bounded.maxOutputTokens + 512
-            val runId = "$roleId:${state.epoch}:${mode.name}:$scheduled"
+            val runId = "$roleId:${state.epoch}:${mode.name}:$scheduled" + if (experienceId != null) ":$experienceId" else ""
             val run = LifeRun(runId, roleId, inputData.getString("day").orEmpty(), mode.name,
                 state.epoch, state.configVersion, reserved, privateInput = privateInput)
             val fast = mode.name.startsWith("FAST_")
-            LifeModelGateway(GlobalContext.get().get<ProviderManager>(), repository, GlobalContext.get().get<UsageRecorder>()).execute(settings, bounded, run,
+            val accepted = LifeModelGateway(GlobalContext.get().get<ProviderManager>(), repository, GlobalContext.get().get<UsageRecorder>()).execute(settings, bounded, run,
                 if (fast) config.fastDailyCalls else config.mainDailyCalls,
                 if (fast) config.fastDailyTokens else config.mainDailyTokens) { output ->
                 val raw = output.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
@@ -82,7 +102,12 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                     require(summary.length in 1..2000)
                     return@execute LifeModelResult(monthlySummary = summary)
                 }
-                val activities = Json.decodeFromString<List<PlannedLifeActivity>>(raw)
+                val mainOutput = if (!fast) Json.decodeFromString<MainLifeOutput>(raw) else null
+                if (mode == LifeMode.MAIN_REFLECT) {
+                    require(mainOutput != null && mainOutput.activities.isEmpty() && mainOutput.jointItems.isEmpty() && mainOutput.evaluation != null && mainOutput.voiceText == null)
+                    return@execute LifeModelResult(evaluation = mainOutput.evaluation)
+                }
+                val activities = mainOutput?.activities ?: Json.decodeFromString<List<PlannedLifeActivity>>(raw)
                 require(activities.size <= 16)
                 require(activities.count { it.category == "FREE_WINDOW" } <= 3)
                 val assigned = activities.mapNotNull { it.outcomeSlot }
@@ -92,6 +117,7 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                 val opportunities = mutableListOf<LifeOpportunity>()
                 val eventTravelModes = mutableMapOf<String, String>()
                 activities.mapIndexedNotNull { index, activity ->
+                    if (activity.sharedBackground) require(mode == LifeMode.MAIN_ACTION && config.sharedBackgroundEnabled)
                     require(activity.title.isNotBlank() && activity.title.length <= 200)
                     require(activity.category == "ACTIVITY" || (mode == LifeMode.FAST_DAY && activity.category == "FREE_WINDOW"))
                     if (activity.category == "FREE_WINDOW") require(activity.outcomeSlot == null && activity.existingEventId == null)
@@ -139,7 +165,8 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                         activity.startsAt, activity.endsAt, outcome = outcome, placeId = activity.placeId,
                         category = activity.category,
                         privateDescription = activity.title,
-                        opportunityId = activity.opportunityId, descriptionSafeForMain = mode != LifeMode.FAST_DAY)
+                        opportunityId = activity.opportunityId, descriptionSafeForMain = mode != LifeMode.FAST_DAY,
+                        important = activity.important || outcome != null, sharedBackground = activity.sharedBackground)
                     }
                 }.also { events ->
                     val ordered = events.sortedBy { it.startsAt }
@@ -160,9 +187,15 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                         require(arrival <= next.startsAt) { "Insufficient verified travel time" }
                         if (arrival > departure) transit += LifeEvent("$runId:travel:${next.id}", roleId, "通勤途中（模拟）", departure, arrival, category = "COMMUTE")
                     }
-                    LifeModelResult(events + transit, opportunities = opportunities)
+                    val items = mainOutput?.jointItems.orEmpty().mapIndexed { index, item ->
+                        require(item.expiresAt > now && item.expiresAt <= now + TimeUnit.DAYS.toMillis(366))
+                        item.copy(id = "$runId:joint:$index", createdAt = now, tag = JointTag.PENDING, progress = "", version = 0)
+                    }
+                    LifeModelResult(events + transit, opportunities = opportunities, evaluation = mainOutput?.evaluation,
+                        jointItems = items, voiceText = mainOutput?.voiceText)
                 }
             }
+            if (accepted && mode == LifeMode.MAIN_ACTION) LifeVoiceGenerator.generate(applicationContext, runId)
             LifeWorker.recover(applicationContext)
             return Result.success()
         } catch (cancelled: CancellationException) {
@@ -182,9 +215,16 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
 
 object LifeSimulationScheduler {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var observer: kotlinx.coroutines.Job? = null
+    @Synchronized
     fun recover(context: Context) {
-        scope.launch {
-            runCatching { LifeRepository(LifeDatabase.get(context)).states.first().forEach { schedule(context, it) } }
+        if (observer?.isActive == true) return
+        observer = scope.launch {
+            val initial = LifeRepository(LifeDatabase.get(context)).states.first()
+            initial.filter { it.joint.items.isNotEmpty() }.forEach { state -> runCatching { LifeJointIndexer(context).reconcile(state.roleId) } }
+            LifeRepository(LifeDatabase.get(context)).states.collect { states ->
+                states.forEach { state -> runCatching { schedule(context, state) } }
+            }
         }
     }
     fun schedule(context: Context, state: LifeState) {
@@ -192,6 +232,18 @@ object LifeSimulationScheduler {
         val now = System.currentTimeMillis()
         val slot = LifeTaskClock.nextModelSlot(state, now)
         enqueue(context, state, slot, now)
+        LifeJointIndexer.schedule(context, state)
+        val pending = state.subjective.pending.firstOrNull { !it.deferred } ?: return
+        val nextAction = LifeTaskClock.nextAction(state, now)
+        if (nextAction != null && nextAction - now <= TimeUnit.MINUTES.toMillis(state.configuration.reflectMergeMinutes.toLong())) return
+        val day = Instant.ofEpochMilli(now).atZone(ZoneId.of(state.configuration.zoneId)).toLocalDate().toString()
+        enqueue(context, state, LifeSlot(LifeMode.MAIN_REFLECT, pending.createdAt, day), now, pending.id)
+    }
+    fun reflectNow(context: Context, state: LifeState, request: ExperienceRequest) {
+        require(state.enabled)
+        val now = System.currentTimeMillis()
+        val day = Instant.ofEpochMilli(now).atZone(ZoneId.of(state.configuration.zoneId)).toLocalDate().toString()
+        enqueue(context, state, LifeSlot(LifeMode.MAIN_REFLECT, request.createdAt, day), now, request.id)
     }
     /** Explicit user action only; database uniqueness still enforces one FAST_DAY reservation per day. */
     fun initializeToday(context: Context, state: LifeState) {
@@ -200,13 +252,13 @@ object LifeSimulationScheduler {
         val day = Instant.ofEpochMilli(now).atZone(ZoneId.of(state.configuration.zoneId)).toLocalDate().toString()
         enqueue(context, state, LifeSlot(LifeMode.FAST_DAY, now, day), now)
     }
-    private fun enqueue(context: Context, state: LifeState, slot: LifeSlot, now: Long) {
+    private fun enqueue(context: Context, state: LifeState, slot: LifeSlot, now: Long, experienceId: String? = null) {
         val work = OneTimeWorkRequestBuilder<LifeSimulationWorker>()
             .setInputData(workDataOf("role" to state.roleId, "epoch" to state.epoch, "mode" to slot.mode.name,
-                "scheduled" to slot.at, "day" to slot.day))
+                "scheduled" to slot.at, "day" to slot.day, "experience" to experienceId))
             .setInitialDelay((slot.at - now).coerceAtLeast(0), TimeUnit.MILLISECONDS)
             .addTag("life:${state.roleId}").build()
-        WorkManager.getInstance(context).enqueueUniqueWork("life-model:${slot.runId(state.roleId, state.epoch)}",
+        WorkManager.getInstance(context).enqueueUniqueWork("life-model:${slot.runId(state.roleId, state.epoch)}:${experienceId.orEmpty()}",
             ExistingWorkPolicy.KEEP, work)
     }
 }

@@ -25,7 +25,7 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
-        runCatching { repository.advanceAll(System.currentTimeMillis()) }
+        runCatching { repository.advanceAll(System.currentTimeMillis(), enqueueReflections = false) }
             .onFailure { error = "时间线暂未更新，请稍后重试。" }
         LifeWorker.recover(context)
     }
@@ -34,6 +34,7 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
     val runs by runFlow.collectAsState(initial = emptyList())
     var showConfiguration by remember { mutableStateOf(false) }
     var showMaps by remember { mutableStateOf(false) }
+    var showSocial by remember { mutableStateOf(false) }
     var mainModel by remember(selected, state?.configVersion) { mutableStateOf(state?.configuration?.mainModelId.orEmpty()) }
     var fastModel by remember(selected, state?.configVersion) { mutableStateOf(state?.configuration?.fastModelId.orEmpty()) }
     var fastTokens by remember(selected, state?.configVersion) { mutableStateOf((state?.configuration?.fastDailyTokens ?: 24000).toString()) }
@@ -77,6 +78,10 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                     }
                 }
                 item { TextButton(onClick = { showConfiguration = !showConfiguration }) { Text("模型与每日预算") } }
+                if (selected != null) item {
+                    TextButton(onClick = { showSocial = !showSocial }) { Text("经历评价与共同事项") }
+                    if (showSocial) LifeSocialSettings(selected!!, state?.configuration ?: LifeConfiguration())
+                }
                 if (selected != null) item {
                     TextButton(onClick = { showMaps = !showMaps }) { Text("高德地图配置与地点") }
                     if (showMaps) LifeMapSettings(selected!!)

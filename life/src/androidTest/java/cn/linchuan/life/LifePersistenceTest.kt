@@ -15,7 +15,7 @@ class LifePersistenceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase("life-test.db")
         fun open() = Room.databaseBuilder(context, LifeDatabase::class.java, "life-test.db")
-            .addMigrations(LifeDatabase.MIGRATION_1_2, LifeDatabase.MIGRATION_2_3).build()
+            .addMigrations(LifeDatabase.MIGRATION_1_2, LifeDatabase.MIGRATION_2_3, LifeDatabase.MIGRATION_3_4).build()
         var db = open()
         var repository = LifeRepository(db)
         repository.change("a") { EventEngine.setEnabled(it, true) }

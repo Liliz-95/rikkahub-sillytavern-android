@@ -73,6 +73,7 @@ class ChatTurnContext(
     val memories: List<MemoryFile>,
     val tools: List<Tool>,
     val lifeSnapshot: String = "",
+    val lifeJointSnapshot: String = "",
 )
 
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
@@ -119,6 +120,8 @@ class ChatRequestFactory(
             memories = if (assistant.enableMemory) memoryRepository.getFiles(assistant.memoryId) else emptyList(),
             lifeSnapshot = cn.linchuan.life.LifeRepository(cn.linchuan.life.LifeDatabase.get(context))
                 .snapshot(assistant.id.toString(), System.currentTimeMillis()),
+            lifeJointSnapshot = cn.linchuan.life.LifeRepository(cn.linchuan.life.LifeDatabase.get(context))
+                .jointSnapshot(assistant.id.toString(), System.currentTimeMillis()),
             tools = chatToolFactory.createTools(
                 settings = settings,
                 assistant = assistant,
@@ -262,8 +265,8 @@ class ChatRequestFactory(
             val recent = messages.limitContext(assistant.contextMessageLimit).withContinuationHint()
             val lastUser = recent.indexOfLast { it.role == MessageRole.USER }
             addAll(recent.mapIndexed { index, message ->
-                if (index == lastUser && turn.lifeSnapshot.isNotBlank()) message.copy(
-                    parts = message.parts + UIMessagePart.Text("\n[本轮只读模拟状态]\n${turn.lifeSnapshot}")
+                if (index == lastUser && (turn.lifeSnapshot.isNotBlank() || turn.lifeJointSnapshot.isNotBlank())) message.copy(
+                    parts = message.parts + UIMessagePart.Text("\n[本轮只读模拟状态]\n${turn.lifeSnapshot}\n${turn.lifeJointSnapshot}")
                 ) else message
             })
         }.transforms(
