@@ -38,7 +38,7 @@ val nativeCmakeVersion = nativeToolchainVersion("rikkahub.cmakeVersion")
  * 该常量只参与构建期校验，不会写入 APK。
  */
 val HD_GUARD_EXPECTED_FACTOR =
-    "cc655f7608689bb5fe6003d206f8e38731c2cc0cbade823a83194c58b46efb12"
+    "2ddb2e6c62f8f67fd9d28bb6b27af8891a356831fca8acf9ee04af2b10084917"
 
 plugins {
     alias(libs.plugins.android.application)
@@ -290,6 +290,7 @@ android {
                     keyAliasValue != null && keyPasswordValue != null
                 ) {
                     storeFile = file(storeFilePath)
+                    storeType = "pkcs12"
                     storePassword = storePasswordValue
                     keyAlias = keyAliasValue
                     keyPassword = keyPasswordValue
@@ -320,7 +321,11 @@ android {
             buildConfigField("String", "VERSION_CODE", "\"${android.defaultConfig.versionCode}\"")
         }
         debug {
-            applicationIdSuffix = ".debug"
+            // The test APK and later release APK share applicationId and certificate.
+            // Local builds without the long-term key still use Gradle's debug key.
+            if (signingConfigs.getByName("release").storeFile?.isFile == true) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             buildConfigField("String", "VERSION_NAME", "\"${android.defaultConfig.versionName}\"")
             buildConfigField("String", "VERSION_CODE", "\"${android.defaultConfig.versionCode}\"")
         }

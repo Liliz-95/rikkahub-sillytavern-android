@@ -10,6 +10,7 @@
 - [ ] 同提交 `e5006f3` 原版运行单测与 Lint，保存原始 XML/HTML；用 `tools/compare_quality_reports.py` 与临川逐项对比。基线运行见 `docs/quality-baseline.md`。
 - [ ] 修复新增错误及稳定性、数据安全、权限、迁移问题；审核确认的低风险上游遗留项建立静态 Lint baseline 和已知问题清单，绝不全局关检查。
 - [ ] 用户 fork 授权后运行临川 CI，验证调试 APK 可安装；独立长期签名与插件 native 因子重新生成并验证。
+- [ ] 核验同一长期签名的测试与正式 APK 包名、证书 SHA-256、版本号及覆盖升级；私钥可离线独立备份，恢复步骤见 `docs/signing-and-upgrade.md`。
 - [ ] 检查备份覆盖范围、并存安装、导入数量核对；Claude/GLM 诊断矩阵。
 - [ ] 用合成完整 ZIP 自动验证 `stageRestore`、数据库/Settings/文件、兼容过滤和计数；首个测试 APK 供用户用私人真实备份做真机导入验收，结果标记“待用户验证”。具体见 `docs/backup-migration-audit.md`。
 

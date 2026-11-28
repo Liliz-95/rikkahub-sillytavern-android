@@ -24,6 +24,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Configure stable Linchuan signing
+        env:
+          KEYSTORE_B64: ${{ secrets.LINCHUAN_SIGNING_KEYSTORE_B64 }}
+          SIGNING_PASSWORD: ${{ secrets.LINCHUAN_SIGNING_PASSWORD }}
+        run: |
+          test -n "$KEYSTORE_B64"
+          test -n "$SIGNING_PASSWORD"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > app/linchuan-release.p12
+          printf 'storeFile=linchuan-release.p12\nstorePassword=%s\nkeyAlias=linchuan\nkeyPassword=%s\n' \
+            "$SIGNING_PASSWORD" "$SIGNING_PASSWORD" > local.properties
       - name: Check database schema and migrations
         run: |
           python tools/generate_db_schema.py --check
@@ -44,6 +54,19 @@ jobs:
       - name: Build debug APK
         id: apk
         run: ./gradlew :app:assembleDebug -x :web:buildWebUi --stacktrace
+      - name: Verify APK package and certificate
+        if: steps.apk.outcome == 'success'
+        env:
+          EXPECTED_CERT: ${{ secrets.LINCHUAN_SIGNING_CERT_SHA256 }}
+        run: |
+          apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
+          test -n "$apk" && test -n "$apksigner" && test -n "$aapt" && test -n "$EXPECTED_CERT"
+          "$apksigner" verify --print-certs "$apk" > apk-certificate.txt
+          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' apk-certificate.txt | head -1)
+          test "$actual" = "$EXPECTED_CERT"
+          "$aapt" dump badging "$apk" | grep -q "package: name='cn.linchuan.android'"
       - name: Android lint
         id: lint
         continue-on-error: true

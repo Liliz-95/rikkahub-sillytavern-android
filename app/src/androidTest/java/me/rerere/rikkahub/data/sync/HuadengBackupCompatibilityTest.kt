@@ -19,6 +19,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Lorebook
 import me.rerere.rikkahub.data.model.PromptInjection
 import me.rerere.rikkahub.plugin.data.PluginDataStore
+import me.rerere.rikkahub.plugin.crypto.PluginCrypto
 import me.rerere.rikkahub.plugin.repository.PluginRepository
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.tts.provider.TTSProviderSetting
@@ -63,6 +64,7 @@ class HuadengBackupCompatibilityTest {
         val pluginData = PluginDataStore(context, "synthetic-plugin")
         var archive: File? = null
         try {
+            assertEquals("synthetic plugin payload", PluginCrypto.decrypt(PluginCrypto.encrypt("synthetic plugin payload")))
             restoreRoot.deleteRecursively()
             settingsStore.update {
                 it.copy(

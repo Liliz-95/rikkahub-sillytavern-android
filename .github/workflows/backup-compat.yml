@@ -29,6 +29,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Configure stable Linchuan signing
+        env:
+          KEYSTORE_B64: ${{ secrets.LINCHUAN_SIGNING_KEYSTORE_B64 }}
+          SIGNING_PASSWORD: ${{ secrets.LINCHUAN_SIGNING_PASSWORD }}
+        run: |
+          test -n "$KEYSTORE_B64"
+          test -n "$SIGNING_PASSWORD"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > app/linchuan-release.p12
+          printf 'storeFile=linchuan-release.p12\nstorePassword=%s\nkeyAlias=linchuan\nkeyPassword=%s\n' \
+            "$SIGNING_PASSWORD" "$SIGNING_PASSWORD" > local.properties
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

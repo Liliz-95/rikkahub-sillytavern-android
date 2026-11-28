@@ -13,6 +13,7 @@
 | 插件包 | 公共外部目录 `Rikkahub/plugins/` | ZIP 不含该目录 | **原版完整 ZIP 无法迁移插件安装包**；需用户另行导出/复制并授权访问；新版并存时不能假设共享目录等于完成迁移 |
 | 插件配置、启用状态 | 独立 DataStore `plugin_settings` | ZIP 不含该 DataStore | **无法由原版 ZIP 迁移**；需单独导出或重新配置 |
 | 插件私有 KV、文件 | `plugin_data_<id>` SharedPreferences 和 `files/plugin_data/` | ZIP 不含这两处 | **无法由原版 ZIP 迁移**；插件可能因此丢失自己的状态 |
+| 原版 v2 加密插件载荷 | 原版签名证书与原版 native 派生因子 | 新版使用用户自有长期证书 | **不能直接解密原版证书绑定的 v2 密文**；须先在原版解密/导出明文，再由新版重新加密；v1 兼容路径另测 |
 | 身体周期与日记 | `tumin_health_cycle` SharedPreferences：`periods`、`daily_logs`、周期长度、提醒和 `ai_allowed` | ZIP 不含 SharedPreferences | **无法由原版完整 ZIP 迁移**；应提供受控的单独导出/导入方案，保留用户授权语义 |
 | 一般附件与技能 | `upload/`、`skills/`、`fonts/`、`media_creation/` | ZIP 文件恢复 | 待核对数量、路径与引用；其它文件夹不在备份内 |
 
@@ -23,6 +24,6 @@
 1. 构造不含真实隐私的原版格式 ZIP，包含代表性的 settings、Room 快照及附件；自动化运行恢复流程并核对会话、消息、角色、世界书、长期记忆、Provider、TTS、MCP 数量和抽样内容。另测不支持的条目和 ZIP 缺失项。
 2. 用户在原版应用中记录上述类别的数量与抽样标识；新版独立测试 APK 与原版并存，验证原版数据不变。用户自行导入真实备份，备份不上传公开仓库或 CI。
 3. 新版导入后重启，由用户比较上述数量、内容和附件引用，反馈未迁移字段；这一真机步骤不阻塞测试 APK，但未通过前不宣称真实备份完全兼容。
-4. 验证正式包第一次安装及下一版覆盖升级：`applicationId` 均为 `cn.linchuan.android`、证书 SHA-256 一致、`versionCode` 递增、导入数据仍在；debug 包的 `.debug` 后缀不作为正式升级路径。
+4. 验证长期签名的测试包第一次安装及下一版覆盖升级：`applicationId` 均为 `cn.linchuan.android`、证书 SHA-256 一致、`versionCode` 递增、导入数据仍在；无长期签名的本地调试包不交付。
 5. 所有自动化 CI 样本必须是合成数据。真实备份与 API 密钥不得上传 GitHub Actions。
 
