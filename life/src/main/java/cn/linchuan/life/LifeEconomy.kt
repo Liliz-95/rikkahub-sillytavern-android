@@ -56,6 +56,17 @@ data class LifeEconomy(val roleId: String, val initializedAt: Long? = null, val 
         require(stock.map { it.id }.distinct().size == stock.size)
         require(receipts.map { it.id }.distinct().size == receipts.size)
         require(ledger.map { it.id }.distinct().size == ledger.size && ledger.all { entry -> accounts.any { it.id == entry.accountId } })
+        if (initializedAt == null) require(accounts.isEmpty() && ledger.isEmpty() && orders.isEmpty() && stock.isEmpty() && receipts.isEmpty())
+        else {
+            require(accounts.isNotEmpty())
+            accounts.forEach { account ->
+                var balance = 0L
+                val history = ledger.filter { it.accountId == account.id }
+                require(history.isNotEmpty())
+                history.forEach { require(it.beforeCents == balance); balance = it.afterCents }
+                require(balance == account.balanceCents) { "Account must match its immutable ledger" }
+            }
+        }
     }
     val totalAssetsCents: Long get() = accounts.fold(0L) { sum, account -> Math.addExact(sum, account.balanceCents) }
     val liquidAssetsCents: Long get() = accounts.filter { it.kind == LifeAssetKind.CASH }.fold(0L) { sum, account -> Math.addExact(sum, account.balanceCents) }

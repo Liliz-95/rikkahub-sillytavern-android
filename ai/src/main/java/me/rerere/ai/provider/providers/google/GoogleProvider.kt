@@ -62,6 +62,8 @@ import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.logRequestBody
+import me.rerere.common.http.awaitText
+import me.rerere.ai.provider.ProviderHttpException
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.ai.util.removeElements
@@ -212,12 +214,12 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 .build()
         )
 
-        val response = client.newCall(request).await()
+        val response = client.newCall(request).awaitText()
         if (!response.isSuccessful) {
-            throw Exception("Failed to get response: ${response.code} ${response.body?.string()}")
+            throw ProviderHttpException.from(response.code, response.headers, response.body, params.sessionId?.startsWith("life:") == true)
         }
 
-        val bodyStr = response.body?.string() ?: ""
+        val bodyStr = response.body
         val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
 
         val candidate = bodyJson["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
@@ -228,6 +230,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             message = parseMessage(candidate),
             finishReason = candidate["finishReason"]?.jsonPrimitive?.contentOrNull,
             usage = parseUsageMeta(bodyJson["usageMetadata"] as? JsonObject),
+            requestId = response.headers["x-request-id"] ?: response.headers["request-id"] ?: response.headers["x-correlation-id"],
+            httpStatus = response.code,
         )
     }
 
@@ -297,7 +301,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                     sendChunks(result.chunks)
                     if (result.completed) close()
                 } catch (e: Throwable) {
-                    Log.e(TAG, "Failed to parse stream event: $data", e)
+                    if (params.sessionId?.startsWith("life:") != true) Log.e(TAG, "Failed to parse stream event: $data", e)
                     close(e)
                 }
             }
@@ -307,6 +311,10 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 t: Throwable?,
                 response: Response?
             ) {
+                if (params.sessionId?.startsWith("life:") == true) {
+                    close(me.rerere.ai.util.privateStreamFailure(t, response))
+                    return
+                }
                 var exception = t
 
                 t?.printStackTrace()

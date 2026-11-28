@@ -41,7 +41,10 @@ data class LifeRun(
     val errorDetail: String? = null,
     val retryOf: String? = null,
     val responseId: String? = null,
-    val responseModel: String? = null
+    val responseModel: String? = null,
+    val httpStatus: Int? = null,
+    val reasoningLevel: String? = null,
+    val finishReason: String? = null
 )
 
 @Dao
@@ -81,7 +84,8 @@ data class LifeRunSummary(val id: String, val mode: String, val status: String, 
     val actualTokens: Int?, val purpose: String, val createdAt: Long, val startedAt: Long?, val finishedAt: Long?,
     val modelId: String, val modelName: String, val providerId: String, val requestId: String?,
     val promptTokens: Int?, val completionTokens: Int?, val inputBytes: Int, val outputLimit: Int,
-    val errorCode: String?, val errorDetail: String?, val retryOf: String?, val responseId: String?, val responseModel: String?)
+    val errorCode: String?, val errorDetail: String?, val retryOf: String?, val responseId: String?, val responseModel: String?,
+    val httpStatus: Int?, val reasoningLevel: String?, val finishReason: String?)
 data class LifeSocialOverview(val subjective: SubjectiveState = SubjectiveState(), val items: List<JointItem> = emptyList(),
     val pendingCandidates: Int = 0, val sequence: Long = 0, val cursor: Long = 0,
     val batchMessages: Int = 20, val intervalMillis: Long = 7200000)
@@ -93,13 +97,17 @@ data class LifeModelResult(val events: List<LifeEvent> = emptyList(), val monthl
     val jointThroughSequence: Long? = null, val voiceText: String? = null)
 
 @Serializable
-private data class LifeArchive(val version: Int = 1, val states: List<LifeState>, val runs: List<LifeRun>,
-    val voice: List<LifeVoice> = emptyList())
+private data class LifeArchive(val version: Int = 2, val states: List<LifeState>, val runs: List<LifeRun>,
+    val voice: List<LifeVoice> = emptyList(), val worlds: List<LifeWorldSave> = emptyList())
 
 /** Separate database: never changes or substitutes the official chat database. */
-@Database(entities = [StoredLifeState::class, LifeRun::class, LifeVoice::class, StoredJointSource::class, StoredJointCandidate::class], version = 4, exportSchema = true)
+@Database(entities = [StoredLifeState::class, LifeRun::class, LifeVoice::class, StoredJointSource::class, StoredJointCandidate::class,
+    StoredLifeWorld::class, StoredLifeAccount::class, StoredLifeLedger::class, StoredLifeOrder::class, StoredLifeStock::class,
+    StoredEconomyReceipt::class, StoredLifeTrack::class, StoredLifeProject::class, StoredLifeFollowUp::class,
+    StoredLifeContact::class, StoredLifeIdea::class, StoredLifeBinding::class], version = 5, exportSchema = true)
 abstract class LifeDatabase : RoomDatabase() {
     abstract fun dao(): LifeDao
+    abstract fun worldDao(): LifeWorldDao
 
     companion object {
         const val NAME = "linchuan-life.db"
@@ -129,10 +137,13 @@ abstract class LifeDatabase : RoomDatabase() {
                 }
             }
         }
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) = LifeWorldSchema.create(db)
+        }
         @Volatile private var instance: LifeDatabase? = null
         fun open(context: Context, name: String): LifeDatabase =
             Room.databaseBuilder(context.applicationContext, LifeDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
         fun get(context: Context): LifeDatabase = instance ?: synchronized(this) {
             instance ?: open(context, NAME).also { instance = it }
         }
@@ -158,7 +169,8 @@ class LifeRepository(private val db: LifeDatabase) {
     fun runs(roleId: String): Flow<List<LifeRunSummary>> = db.dao().observeRuns(roleId).map { runs ->
         runs.map { LifeRunSummary(it.id, it.mode, it.status, it.day, it.reservedTokens, it.actualTokens,
             it.purpose, it.createdAt, it.startedAt, it.finishedAt, it.modelId, it.modelName, it.providerId, it.requestId,
-            it.promptTokens, it.completionTokens, it.inputBytes, it.outputLimit, it.errorCode, it.errorDetail, it.retryOf, it.responseId, it.responseModel) }
+            it.promptTokens, it.completionTokens, it.inputBytes, it.outputLimit, it.errorCode, it.errorDetail, it.retryOf, it.responseId, it.responseModel,
+            it.httpStatus, it.reasoningLevel, it.finishReason) }
     }
     private suspend fun decode(row: StoredLifeState): LifeState {
         val state = json.decodeFromString<LifeState>(row.payload)
@@ -191,15 +203,15 @@ class LifeRepository(private val db: LifeDatabase) {
     }
     suspend fun exportBackup(): String = db.withTransaction {
         json.encodeToString(LifeArchive.serializer(), LifeArchive(states = db.dao().states().map { decode(it) }, runs = db.dao().allRuns(),
-            voice = db.dao().allVoice().map { it.copy(audioPath = null, status = "TEXT_ONLY") }))
+            voice = db.dao().allVoice().map { it.copy(audioPath = null, status = "TEXT_ONLY") }, worlds = LifeWorldRepository(db).exportAll()))
     }
     /** Used only on a new staging database, before the common atomic restore journal publishes it. */
     suspend fun importBackup(contents: String) = db.withTransaction {
         val archive = json.decodeFromString<LifeArchive>(contents)
-        require(archive.version == 1)
+        require(archive.version in 1..2)
         require(archive.states.map { it.roleId }.distinct().size == archive.states.size)
         require(archive.runs.map { it.id }.distinct().size == archive.runs.size)
-        require(db.dao().states().isEmpty() && db.dao().allRuns().isEmpty() && db.dao().allVoice().isEmpty())
+        require(db.dao().states().isEmpty() && db.dao().allRuns().isEmpty() && db.dao().allVoice().isEmpty() && db.worldDao().worlds().isEmpty())
         val roles = archive.states.map { it.roleId }.toSet()
         archive.runs.forEach { run ->
             require(run.roleId in roles && run.reservedTokens > 0 && (run.actualTokens ?: 0) >= 0)
@@ -211,6 +223,7 @@ class LifeRepository(private val db: LifeDatabase) {
         archive.states.forEach { write(it.copy(enabled = false, epoch = it.epoch + 1)) }
         require(archive.voice.map { it.id }.distinct().size == archive.voice.size)
         archive.voice.forEach { require(it.roleId in roles); db.dao().insertVoice(it.copy(audioPath = null, status = "TEXT_ONLY")) }
+        LifeWorldRepository(db).importAll(archive.worlds, roles)
     }
     suspend fun snapshot(roleId: String, now: Long): String = db.withTransaction {
         // Foreground snapshots never load full-history joint indexes or evidence bodies.
@@ -339,27 +352,33 @@ class LifeRepository(private val db: LifeDatabase) {
         valid
     }
 
-    suspend fun startRun(id: String, modelId: String, modelName: String, providerId: String, inputBytes: Int, outputLimit: Int) = db.withTransaction {
+    suspend fun startRun(id: String, modelId: String, modelName: String, providerId: String, inputBytes: Int, outputLimit: Int,
+        reasoningLevel: String? = null) = db.withTransaction {
         val run = db.dao().run(id) ?: error("Unknown life run")
         require(run.status == "RESERVED")
         db.dao().update(run.copy(status = "RUNNING", startedAt = System.currentTimeMillis(), modelId = modelId,
-            modelName = modelName, providerId = providerId, inputBytes = inputBytes, outputLimit = outputLimit))
+            modelName = modelName, providerId = providerId, inputBytes = inputBytes, outputLimit = outputLimit, reasoningLevel = reasoningLevel))
     }
     /** Persist known billing/response identity BEFORE any output schema/route validation. */
-    suspend fun receiveRun(id: String, requestId: String?, prompt: Int?, completion: Int?, responseId: String? = null, responseModel: String? = null) = db.withTransaction {
+    suspend fun receiveRun(id: String, requestId: String?, prompt: Int?, completion: Int?, responseId: String? = null,
+        responseModel: String? = null, finishReason: String? = null, httpStatus: Int? = null) = db.withTransaction {
         val run = db.dao().run(id) ?: error("Unknown life run")
         require(run.status == "RUNNING")
         require((prompt == null || prompt >= 0) && (completion == null || completion >= 0))
+        require(httpStatus == null || httpStatus in 200..299)
         val actual = if (prompt != null && completion != null && prompt.toLong() + completion > 0)
             (prompt.toLong() + completion).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() else null
         db.dao().update(run.copy(status = "RECEIVED", requestId = requestId?.take(200), promptTokens = prompt,
-            completionTokens = completion, actualTokens = actual, responseId = responseId?.take(200), responseModel = responseModel?.take(200)))
+            completionTokens = completion, actualTokens = actual, responseId = responseId?.take(200), responseModel = responseModel?.take(200),
+            httpStatus = httpStatus, finishReason = finishReason?.takeIf { it in setOf("stop", "length", "tool_calls", "function_call", "content_filter",
+                "end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal", "safety", "recitation", "unknown") } ?: finishReason?.let { "other" }))
     }
-    suspend fun failRun(id: String, code: String, detail: String) = db.withTransaction {
+    suspend fun failRun(id: String, code: String, detail: String, httpStatus: Int? = null, requestId: String? = null) = db.withTransaction {
         require(code.matches(Regex("[A-Z_]{1,60}")) && detail.length <= 300)
         val run = db.dao().run(id) ?: return@withTransaction
         if (run.status !in setOf("RESERVED", "RUNNING", "RECEIVED")) return@withTransaction
-        db.dao().update(run.copy(status = "FAILED", finishedAt = System.currentTimeMillis(), errorCode = code, errorDetail = detail))
+        db.dao().update(run.copy(status = "FAILED", finishedAt = System.currentTimeMillis(), errorCode = code, errorDetail = detail,
+            httpStatus = httpStatus ?: run.httpStatus, requestId = requestId?.take(200) ?: run.requestId))
     }
     suspend fun rejectRun(run: LifeRun, code: String) = db.withTransaction {
         require(code in setOf("CONFIG_INVALID", "BUDGET_OR_STATE_REJECTED"))

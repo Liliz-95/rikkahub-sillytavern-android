@@ -59,7 +59,10 @@ data class LifeEvent(
     val opportunityId: String? = null,
     val descriptionSafeForMain: Boolean = false,
     val important: Boolean = false,
-    val sharedBackground: Boolean = false
+    val sharedBackground: Boolean = false,
+    val parentEventId: String? = null,
+    val chainId: String? = null,
+    val projectId: String? = null
 ) {
     init {
         require(id.isNotBlank() && roleId.isNotBlank())
@@ -93,7 +96,8 @@ data class LifeState(
     val lastPlannedDay: String = "",
     val opportunities: List<LifeOpportunity> = emptyList(),
     val subjective: SubjectiveState = SubjectiveState(),
-    val joint: JointState = JointState()
+    val joint: JointState = JointState(),
+    val nextWorldBoundary: Long? = null
 ) {
     init {
         require(roleId.isNotBlank() && epoch >= 0 && configVersion >= 0)
@@ -131,6 +135,7 @@ object EventEngine {
         opportunities = emptyList(),
         subjective = SubjectiveState(),
         joint = JointState(),
+        nextWorldBoundary = null,
         lastAdvancedAt = Long.MIN_VALUE
     )
 

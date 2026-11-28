@@ -70,6 +70,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import me.rerere.common.http.awaitText
+import me.rerere.ai.provider.ProviderHttpException
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import kotlin.time.Clock
@@ -108,7 +109,7 @@ class ChatCompletionsAPI(
 
         val response = client.newCall(request).awaitText()
         if (!response.isSuccessful) {
-            throw Exception("Failed to get response: ${response.code} ${response.body}")
+            throw ProviderHttpException.from(response.code, response.headers, response.body, params.sessionId?.startsWith("life:") == true)
         }
 
         val bodyStr = response.body
@@ -132,7 +133,8 @@ class ChatCompletionsAPI(
             message = parseMessage(message),
             finishReason = finishReason,
             usage = usage,
-            requestId = response.headers["x-request-id"] ?: response.headers["request-id"] ?: response.headers["x-correlation-id"]
+            requestId = response.headers["x-request-id"] ?: response.headers["request-id"] ?: response.headers["x-correlation-id"],
+            httpStatus = response.code
         )
     }
 
@@ -194,6 +196,10 @@ class ChatCompletionsAPI(
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                if (params.sessionId?.startsWith("life:") == true) {
+                    close(me.rerere.ai.util.privateStreamFailure(t, response))
+                    return
+                }
                 var exception = t
 
                 t?.printStackTrace()

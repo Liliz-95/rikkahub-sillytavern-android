@@ -8,7 +8,7 @@ import java.time.ZoneId
 enum class LifeMode { FRONT_CHAT, MAIN_ACTION, MAIN_REFLECT, FAST_WEEK, FAST_DAY, FAST_JOINT, FAST_MONTH }
 
 data class LifeRequest(val mode: LifeMode, val modelId: String, val system: String, val context: String,
-    val maxOutputTokens: Int, val tools: Set<String> = emptySet())
+    val maxOutputTokens: Int, val tools: Set<String> = emptySet(), val reasoningLevel: String = "AUTO")
 
 object LifeRequests {
     /** Callers supply only explicitly selected evidence; never a conversation/session or shared tool registry. */
@@ -78,6 +78,7 @@ object LifeRequests {
             LifeMode.FAST_JOINT -> "只识别交流事实、标签与证据，不替主模型决策，不把关键词命中当双方同意。"
         }
         // Stable instruction/persona prefix is separate from dynamic context for provider caching.
-        return LifeRequest(mode, model, system + if (main) "\n$persona" else "", context, maxOutputTokens)
+        return LifeRequest(mode, model, system + if (main) "\n$persona" else "", context, maxOutputTokens,
+            reasoningLevel = if (main) state.configuration.mainReasoningLevel else state.configuration.fastReasoningLevel)
     }
 }

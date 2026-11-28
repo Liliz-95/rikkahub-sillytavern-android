@@ -1,0 +1,141 @@
+package cn.linchuan.life
+
+import androidx.room.withTransaction
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+data class LifeWorldSave(val meta: LifeWorldMeta, val economy: LifeEconomy,
+    val tracks: List<LifeActivityTrack> = emptyList(), val projects: List<LifeProject> = emptyList(),
+    val offers: List<LifeFollowUp> = emptyList(), val contacts: List<LifeContact> = emptyList(),
+    val ideas: List<LifeIdea> = emptyList(), val bindings: List<LifeEventBinding> = emptyList()) {
+    init {
+        require(meta.roleId == economy.roleId && meta.initializedAt == economy.initializedAt)
+        require(tracks.all { it.roleId == meta.roleId } && projects.all { it.roleId == meta.roleId } && offers.all { it.roleId == meta.roleId })
+        require(tracks.map { it.id }.distinct().size == tracks.size && projects.map { it.id }.distinct().size == projects.size)
+        require(offers.map { it.id }.distinct().size == offers.size && contacts.map { it.id }.distinct().size == contacts.size)
+        require(ideas.map { it.id }.distinct().size == ideas.size && bindings.map { it.eventId }.distinct().size == bindings.size)
+        require(bindings.all { binding -> (binding.trackId == null || tracks.any { it.id == binding.trackId }) &&
+            (binding.projectId == null || projects.any { it.id == binding.projectId }) })
+    }
+    companion object { fun empty(roleId: String) = LifeWorldSave(LifeWorldMeta(roleId), LifeEconomy(roleId)) }
+}
+
+data class LifeWorldOverview(val roleId: String, val initializedAt: Long?, val configuration: LifeWorldConfiguration,
+    val accounts: List<LifeAccount>, val recentLedger: List<LifeLedgerEntry>, val orders: List<LifeOrder>,
+    val stock: List<LifeStock>, val tracks: List<LifeActivityTrack>, val projects: List<LifeProject>,
+    val offers: List<VisibleFollowUp>, val contacts: List<LifeContact>, val ideas: List<LifeIdea>)
+
+/** All economic/progress writes share the SAME database transaction as life events and run completion. */
+class LifeWorldRepository(private val db: LifeDatabase) {
+    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+    private val dao get() = db.worldDao()
+
+    fun overview(role: String): Flow<LifeWorldOverview> = dao.observe(role).map {
+        db.withTransaction {
+            val world = read(role)
+            val life = db.dao().state(role)?.let { row -> json.decodeFromString<LifeState>(row.payload) } ?: LifeState(role)
+            LifeWorldOverview(role, world.meta.initializedAt, world.meta.configuration, world.economy.accounts,
+                world.economy.ledger.takeLast(100).reversed(), world.economy.orders.sortedByDescending { it.purchasedAt }.take(100),
+                world.economy.stock.filter { it.quantity > 0 }, world.tracks, world.projects,
+                LifeFollowUpEngine.visible(life, world.offers, System.currentTimeMillis()), world.contacts, world.ideas)
+        }
+    }
+
+    internal suspend fun read(role: String): LifeWorldSave {
+        val meta = dao.world(role)?.let { json.decodeFromString<LifeWorldMeta>(it.payload) } ?: return LifeWorldSave.empty(role)
+        val economy = LifeEconomy(role, meta.initializedAt,
+            dao.accounts(role).map { json.decodeFromString<LifeAccount>(it.payload) },
+            dao.ledger(role).map { json.decodeFromString<LifeLedgerEntry>(it.payload) },
+            dao.orders(role).map { json.decodeFromString<LifeOrder>(it.payload) },
+            dao.stock(role).map { json.decodeFromString<LifeStock>(it.payload) },
+            dao.receipts(role).map { json.decodeFromString<EconomyReceipt>(it.payload) })
+        return LifeWorldSave(meta, economy, dao.tracks(role).map { json.decodeFromString<LifeActivityTrack>(it.payload) },
+            dao.projects(role).map { json.decodeFromString<LifeProject>(it.payload) },
+            dao.offers(role).map { json.decodeFromString<LifeFollowUp>(it.payload) },
+            dao.contacts(role).map { json.decodeFromString<LifeContact>(it.payload) },
+            dao.ideas(role).map { json.decodeFromString<LifeIdea>(it.payload) },
+            dao.bindings(role).map { json.decodeFromString<LifeEventBinding>(it.payload) })
+    }
+
+    private fun <T> preserve(old: List<T>, next: List<T>, id: (T) -> String) {
+        require(next.map(id).toSet().containsAll(old.map(id))) { "World history cannot be silently removed" }
+    }
+
+    internal suspend fun write(previous: LifeWorldSave, next: LifeWorldSave) {
+        val role = previous.meta.roleId
+        require(next.meta.roleId == role)
+        require(next.economy.ledger.take(previous.economy.ledger.size) == previous.economy.ledger) { "Ledger is append-only" }
+        preserve(previous.economy.accounts, next.economy.accounts) { it.id }
+        preserve(previous.economy.orders, next.economy.orders) { it.id }
+        preserve(previous.economy.stock, next.economy.stock) { it.id }
+        preserve(previous.economy.receipts, next.economy.receipts) { it.id }
+        preserve(previous.tracks, next.tracks) { it.id }; preserve(previous.projects, next.projects) { it.id }
+        preserve(previous.offers, next.offers) { it.id }; preserve(previous.contacts, next.contacts) { it.id }
+        preserve(previous.ideas, next.ideas) { it.id }; preserve(previous.bindings, next.bindings) { it.eventId }
+        val previousReceipts = previous.economy.receipts.associateBy { it.id }
+        require(next.economy.receipts.all { previousReceipts[it.id] == null || previousReceipts[it.id] == it })
+        val previousBindings = previous.bindings.associateBy { it.eventId }
+        require(next.bindings.all { previousBindings[it.eventId] == null || previousBindings[it.eventId] == it }) { "Event rule snapshots are immutable" }
+        next.economy.accounts.forEach { account ->
+            next.economy.ledger.lastOrNull { it.accountId == account.id }?.let { require(it.afterCents == account.balanceCents) }
+        }
+        dao.putAccounts(next.economy.accounts.map { StoredLifeAccount(role, it.id, json.encodeToString(it)) })
+        val oldLedgerCount = previous.economy.ledger.size
+        dao.addLedger(next.economy.ledger.drop(oldLedgerCount).mapIndexed { index, entry ->
+            StoredLifeLedger(role, entry.id, (oldLedgerCount + index).toLong(), json.encodeToString(entry))
+        })
+        dao.putOrders(next.economy.orders.map { StoredLifeOrder(role, it.id, json.encodeToString(it)) })
+        dao.putStock(next.economy.stock.map { StoredLifeStock(role, it.id, json.encodeToString(it)) })
+        dao.addReceipts(next.economy.receipts.filter { it.id !in previousReceipts }.map { StoredEconomyReceipt(role, it.id, json.encodeToString(it)) })
+        dao.putTracks(next.tracks.map { StoredLifeTrack(role, it.id, json.encodeToString(it)) })
+        dao.putProjects(next.projects.map { StoredLifeProject(role, it.id, json.encodeToString(it)) })
+        dao.putOffers(next.offers.map { StoredLifeFollowUp(role, it.id, json.encodeToString(it)) })
+        dao.putContacts(next.contacts.map { StoredLifeContact(role, it.id, json.encodeToString(it)) })
+        dao.putIdeas(next.ideas.map { StoredLifeIdea(role, it.id, json.encodeToString(it)) })
+        dao.addBindings(next.bindings.filter { it.eventId !in previousBindings }.map { StoredLifeBinding(role, it.eventId, json.encodeToString(it)) })
+        // Emits one overview invalidation even when only a balance/order/progress row changed.
+        dao.put(StoredLifeWorld(role, json.encodeToString(next.meta)))
+    }
+
+    suspend fun change(role: String, transform: (LifeWorldSave) -> LifeWorldSave): LifeWorldSave = db.withTransaction {
+        val old = read(role)
+        transform(old).also { if (it != old) write(old, it) }
+    }
+
+    /** Explicit user preset selection only. No activation-date income or invented historical return. */
+    suspend fun initializeLinchuan(role: String, now: Long): LifeWorldSave = db.withTransaction {
+        val world = change(role) { old ->
+            if (old.meta.initializedAt != null) old else {
+                val economy = LifeEconomyEngine.initialize(old.economy, now)
+                val contacts = if (old.contacts.isNotEmpty()) old.contacts else listOf(
+                    LifeContact("lu_chengan", "陆承安", "律师", "虚拟大学挚友"),
+                    LifeContact("zhou_xubai", "周叙白", "基金合伙人", "虚拟工作伙伴"),
+                    LifeContact("chen_yan", "陈砚", "技术负责人", "虚拟旧工作伙伴"),
+                    LifeContact("cheng_yue", "程越", "建筑设计师", "虚拟健身及网球搭子", sharedInterests = listOf("网球", "建筑")),
+                    LifeContact("parents", "父母", "", "虚拟家庭关系"))
+                old.copy(meta = old.meta.copy(initializedAt = economy.initializedAt, linchuanPreset = true), economy = economy, contacts = contacts)
+            }
+        }
+        LifeRepository(db).change(role) { LifeTaskClock.configure(it, it.configuration.copy(worldVersion = world.meta.version)) }
+        world
+    }
+
+    suspend fun configure(role: String, configuration: LifeWorldConfiguration): LifeWorldSave = db.withTransaction {
+        val world = change(role) { old ->
+            if (old.meta.configuration == configuration) old else old.copy(meta = old.meta.copy(configuration = configuration, version = old.meta.version + 1))
+        }
+        if (dao.world(role) == null) write(LifeWorldSave.empty(role), world)
+        LifeRepository(db).change(role) { LifeTaskClock.configure(it, it.configuration.copy(worldVersion = world.meta.version)) }
+        world
+    }
+
+    internal suspend fun exportAll(): List<LifeWorldSave> = dao.worlds().map { read(it.roleId) }
+    internal suspend fun importAll(worlds: List<LifeWorldSave>, roles: Set<String>) {
+        require(dao.worlds().isEmpty() && worlds.map { it.meta.roleId }.distinct().size == worlds.size)
+        worlds.forEach { world -> require(world.meta.roleId in roles); write(LifeWorldSave.empty(world.meta.roleId), world) }
+    }
+}

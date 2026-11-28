@@ -66,6 +66,8 @@ import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
 import me.rerere.ai.util.json
 import me.rerere.ai.util.logRequestBody
+import me.rerere.common.http.awaitText
+import me.rerere.ai.provider.ProviderHttpException
 import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.ai.util.parseErrorDetail
@@ -308,12 +310,12 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
         logRequestBody(TAG, "generateText", params.sessionId?.startsWith("life:") == true) { json.encodeToString(requestBody) }
 
-        val response = client.newCall(request).await()
+        val response = client.newCall(request).awaitText()
         if (!response.isSuccessful) {
-            throw Exception("Failed to get response: ${response.code} ${response.body?.string()}")
+            throw ProviderHttpException.from(response.code, response.headers, response.body, params.sessionId?.startsWith("life:") == true)
         }
 
-        val bodyStr = response.body?.string() ?: ""
+        val bodyStr = response.body
         val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
 
         // 从 JsonObject 中提取必要的信息
@@ -328,7 +330,9 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             model = model,
             message = parseMessage(content),
             finishReason = stopReason,
-            usage = usage
+            usage = usage,
+            requestId = response.headers["x-request-id"] ?: response.headers["request-id"] ?: response.headers["x-correlation-id"],
+            httpStatus = response.code
         )
     }
 
@@ -392,6 +396,10 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                if (params.sessionId?.startsWith("life:") == true) {
+                    close(me.rerere.ai.util.privateStreamFailure(t, response))
+                    return
+                }
                 var exception = t
 
                 t?.printStackTrace()

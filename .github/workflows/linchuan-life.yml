@@ -1,4 +1,4 @@
-name: Linchuan life M2 batch verification
+name: Linchuan life M3 batch verification
 
 on:
   workflow_dispatch:
@@ -50,7 +50,7 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon :life:testDebugUnitTest --stacktrace --console=plain
           ./gradlew --no-daemon :common:testDebugUnitTest --tests '*RequestCancellationTest' --stacktrace --console=plain
-          ./gradlew --no-daemon :app:testGithubDebugUnitTest --tests '*PendingRestoreTest' --tests '*AmapLifeServiceTest' --tests '*LifeBackupPolicyTest' --tests '*LifeWireIsolationTest' --stacktrace --console=plain
+          ./gradlew --no-daemon :app:testGithubDebugUnitTest --tests '*PendingRestoreTest' --tests '*AmapLifeServiceTest' --tests '*LifeBackupPolicyTest' --tests '*LifeWireIsolationTest' --tests '*LifeReasoningCompatibilityTest' --stacktrace --console=plain
       - name: Compile app integration and persistence tests
         run: ./gradlew --no-daemon :life:assembleDebugAndroidTest --stacktrace --console=plain
       - name: Enable KVM

@@ -147,12 +147,16 @@ internal class InteractionsAPI(
                     sendChunks(result.chunks)
                     if (result.completed) close()
                 } catch (e: Throwable) {
-                    Log.e(TAG, "Failed to parse stream event: $data", e)
+                    if (params.sessionId?.startsWith("life:") != true) Log.e(TAG, "Failed to parse stream event: $data", e)
                     close(e)
                 }
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                if (params.sessionId?.startsWith("life:") == true) {
+                    close(me.rerere.ai.util.privateStreamFailure(t, response))
+                    return
+                }
                 var exception = t
 
                 val bodyRaw = response?.body?.stringSafe()

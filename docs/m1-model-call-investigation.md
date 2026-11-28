@@ -30,3 +30,13 @@
 集中验收46149826309停在新增RequestCancellationTest替身的编译：当前OkHttp Call新增tag/addEventListener接口，手写替身未实现。已改为委托真实但不执行网络的Call，仅替换回调/取消行为。此失败不是用户真机调用的根因，不把该轮记为通过；未进入APK打包。M3原规格领域切片aede8c6f7已保存，仍未接入运行时。
 
 修正后c0a175217集中验收46150938227全部通过，74项报告去重测试、0失败/跳过；签名10003测试APK已交付。测试验证了源码缺口的修复及诊断保真，不代表这次真机无事件已被复现。用户可用独立后台测试和新请求ID准确关联后续记录，不再依模型名/时间猜测。
+
+## M2独立测试：已确认的推理参数拒绝（M3合并修复）
+
+用户通过中转站确认：独立后台连接测试返回HTTP 400，模型zai-org/GLM-5.3-Flash不支持reasoning effort none。该结论仅适用于这次独立测试；旧版首次FAST_DAY初始化失败原因仍未确认，28341 Token/client_gone仍未关联。
+
+源码中生活请求未显式设置TextGenerationParams.reasoningLevel，继承官方默认OFF；模型标记REASONING能力时，OpenAI适配器会发送none。原隔离测试的模型只标记工具能力，未覆盖该分支。
+
+M3候选修复统一从生活主/快独立配置读取官方ReasoningLevel，并交给各Provider原适配器。默认AUTO；官方模型配置只有推理能力标记，没有供应商支持档位清单，无法据此推断最低档，故未知OpenAI兼容模型省略effort。没有GLM专用minimal写死、没有失败后付费重试。用户明确选择的档位仍由官方适配器处理，切换模型时恢复AUTO。
+
+覆盖FAST_DAY/WEEK/MONTH/JOINT、MAIN_ACTION/REFLECT及独立诊断。新增模型具有REASONING能力、两种OpenAI接口、未来未知模型和独立主/快档位的最终请求回归；新增HTTP 400参数/推理拒绝、认证、限流、服务异常分类与不泄露响应正文/不重试测试。诊断保存HTTP状态、推理策略、结束原因及供应商请求ID；旧记录不补造。源码和测试待M3本批集中验证，不单独打包。

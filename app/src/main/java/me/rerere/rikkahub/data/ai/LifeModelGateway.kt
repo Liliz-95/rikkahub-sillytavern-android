@@ -12,6 +12,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.TimeoutCancellationException
+import me.rerere.ai.provider.ProviderHttpException
 
 /** No ChatService, Conversation, MCP, device tools or chat history enter this gateway. */
 class LifeModelGateway(private val providers: ProviderManager, private val repository: LifeRepository,
@@ -41,9 +42,10 @@ class LifeModelGateway(private val providers: ProviderManager, private val repos
         val source = if (run.mode.startsWith("FAST_")) UsageSource.LIFE_FAST else UsageSource.LIFE_MAIN
         var stage = "NETWORK"
         try {
-            repository.startRun(run.id, model.id.toString(), model.modelId, provider.id.toString(),
-                request.system.toByteArray(Charsets.UTF_8).size + request.context.toByteArray(Charsets.UTF_8).size, request.maxOutputTokens)
             val envelope = request.providerEnvelope(model, run)
+            repository.startRun(run.id, model.id.toString(), model.modelId, provider.id.toString(),
+                request.system.toByteArray(Charsets.UTF_8).size + request.context.toByteArray(Charsets.UTF_8).size, request.maxOutputTokens,
+                envelope.params.reasoningLevel.name)
             val result = withTimeout(150000) { usageRecorder.wrap(providers.getProviderByType(provider),
                 UsageTag(source, Uuid.parse(run.roleId))).generateText(
                 providerSetting = provider,
@@ -53,7 +55,7 @@ class LifeModelGateway(private val providers: ProviderManager, private val repos
             val actual = usage?.let { it.promptTokens.toLong() + it.completionTokens }?.takeIf { it > 0 }
                 ?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: run.reservedTokens
             repository.receiveRun(run.id, result.requestId, usage?.promptTokens, usage?.completionTokens,
-                result.id.takeIf { it.isNotBlank() }, result.model.takeIf { it.isNotBlank() })
+                result.id.takeIf { it.isNotBlank() }, result.model.takeIf { it.isNotBlank() }, result.finishReason, result.httpStatus)
             stage = "OUTPUT_VALIDATION"
             val output = decodeOutput(result.message.toText())
             stage = "COMMIT"
@@ -68,6 +70,11 @@ class LifeModelGateway(private val providers: ProviderManager, private val repos
             throw cancelled
         } catch (error: Exception) {
             // Provider/JSON exception messages may contain response text, hidden results or credentials.
+            if (error is ProviderHttpException) {
+                repository.failRun(run.id, error.rejection.name, "阶段=$stage；HTTP=${error.statusCode}；${error.rejection.detail}",
+                    httpStatus = error.statusCode, requestId = error.requestId)
+                throw error
+            }
             val code = if (error is java.io.InterruptedIOException) "REQUEST_TIMEOUT" else if (stage == "NETWORK") "REQUEST_FAILED" else if (stage == "OUTPUT_VALIDATION") "OUTPUT_INVALID" else "COMMIT_REJECTED"
             val kind = error.javaClass.simpleName.filter { it.isLetterOrDigit() }.take(60)
             val nativeReason = error.message?.takeIf { it.matches(Regex("LIFE_[A-Z_]{1,60}")) }.orEmpty()

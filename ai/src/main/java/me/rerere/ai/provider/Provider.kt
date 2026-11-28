@@ -62,6 +62,7 @@ data class TextGenerationResult(
     val finishReason: String? = null,
     val usage: TokenUsage? = null,
     val requestId: String? = null,
+    val httpStatus: Int? = null,
 )
 
 @Serializable

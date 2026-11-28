@@ -22,7 +22,8 @@ class LifeDiagnosticWorker(context: Context, parameters: WorkerParameters) : Cor
             val config = state.configuration
             val now = System.currentTimeMillis()
             val request = LifeRequest(LifeMode.FAST_DAY, config.fastModelId,
-                "这是独立后台连通性诊断。不要调用工具或规划日程，只返回 LINCHUAN_OK。", "请返回 LINCHUAN_OK。", 128)
+                "这是独立后台连通性诊断。不要调用工具或规划日程，只返回 LINCHUAN_OK。", "请返回 LINCHUAN_OK。", 128,
+                reasoningLevel = config.fastReasoningLevel)
             val reserved = request.system.toByteArray().size + request.context.toByteArray().size + request.maxOutputTokens + 512
             val day = Instant.ofEpochMilli(now).atZone(ZoneId.of(config.zoneId)).toLocalDate().toString()
             val run = LifeRun("$role:${state.epoch}:diagnostic:$id", role, day, LifeMode.FAST_DAY.name,

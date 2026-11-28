@@ -31,7 +31,10 @@ data class LifeConfiguration(
     val sharedBackgroundCoLocated: Boolean = false,
     val voiceEnabled: Boolean = false,
     val voiceProviderId: String = "",
-    val voiceDailyCharacters: Int = 2000
+    val voiceDailyCharacters: Int = 2000,
+    val worldVersion: Long = 0,
+    val mainReasoningLevel: String = "AUTO",
+    val fastReasoningLevel: String = "AUTO"
 ) {
     init {
         ZoneId.of(zoneId)
@@ -42,6 +45,9 @@ data class LifeConfiguration(
         require(reflectMergeMinutes in 0..180)
         require(sharedBackgroundScope.length <= 2000 && (!sharedBackgroundEnabled || sharedBackgroundScope.isNotBlank()))
         require(voiceDailyCharacters in 0..100000 && (!voiceEnabled || voiceProviderId.isNotBlank()))
+        require(worldVersion >= 0)
+        val reasoning = setOf("AUTO", "OFF", "LOW", "MEDIUM", "HIGH", "XHIGH", "MAX")
+        require(mainReasoningLevel in reasoning && fastReasoningLevel in reasoning)
         val times = listOf(dailySimulationAt, weeklySimulationAt, monthlySimulationAt) + actionTimes
         times.forEach { LocalTime.parse(it) }
         require(times.map { LocalTime.parse(it) }.distinct().size == times.size)

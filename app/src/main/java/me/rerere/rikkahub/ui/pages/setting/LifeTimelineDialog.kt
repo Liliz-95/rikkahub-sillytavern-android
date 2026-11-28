@@ -14,6 +14,8 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import me.rerere.ai.core.ReasoningLevel
+import me.rerere.rikkahub.ui.components.ai.ReasoningButton
 
 @Composable
 fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<String, String>>, onDismiss: () -> Unit) {
@@ -39,6 +41,8 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
     var showSocial by remember { mutableStateOf(false) }
     var mainModel by remember(selected, state?.configVersion) { mutableStateOf(state?.configuration?.mainModelId.orEmpty()) }
     var fastModel by remember(selected, state?.configVersion) { mutableStateOf(state?.configuration?.fastModelId.orEmpty()) }
+    var mainReasoning by remember(selected, state?.configVersion) { mutableStateOf(ReasoningLevel.valueOf(state?.configuration?.mainReasoningLevel ?: "AUTO")) }
+    var fastReasoning by remember(selected, state?.configVersion) { mutableStateOf(ReasoningLevel.valueOf(state?.configuration?.fastReasoningLevel ?: "AUTO")) }
     var fastTokens by remember(selected, state?.configVersion) { mutableStateOf((state?.configuration?.fastDailyTokens ?: 24000).toString()) }
     var mainTokens by remember(selected, state?.configVersion) { mutableStateOf((state?.configuration?.mainDailyTokens ?: 32000).toString()) }
     var zone by remember(selected, state?.configVersion) { mutableStateOf(state?.configuration?.zoneId ?: ZoneId.systemDefault().id) }
@@ -92,11 +96,26 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                 if (showConfiguration && selected != null) {
                     item { Text("后台主模型") }
                     items(models, key = { "main:${it.first}" }) { model ->
-                        FilterChip(selected = mainModel == model.first, onClick = { mainModel = model.first }, label = { Text(model.second) })
+                        FilterChip(selected = mainModel == model.first, onClick = {
+                            if (mainModel != model.first) mainReasoning = ReasoningLevel.AUTO
+                            mainModel = model.first
+                        }, label = { Text(model.second) })
+                    }
+                    item {
+                        Text("生活主模型推理策略")
+                        ReasoningButton(reasoningLevel = mainReasoning, onUpdateReasoningLevel = { mainReasoning = it })
                     }
                     item { Text("快速模型") }
                     items(models, key = { "fast:${it.first}" }) { model ->
-                        FilterChip(selected = fastModel == model.first, onClick = { fastModel = model.first }, label = { Text(model.second) })
+                        FilterChip(selected = fastModel == model.first, onClick = {
+                            if (fastModel != model.first) fastReasoning = ReasoningLevel.AUTO
+                            fastModel = model.first
+                        }, label = { Text(model.second) })
+                    }
+                    item {
+                        Text("生活快速模型推理策略")
+                        ReasoningButton(reasoningLevel = fastReasoning, onUpdateReasoningLevel = { fastReasoning = it })
+                        Text("默认自动兼容：未确认支持范围时不指定推理强度。确认供应商支持后可选择最低支持档位；换模型重置为自动。此设置与原生通用快模型独立。")
                     }
                     item { OutlinedTextField(value = fastTokens, onValueChange = { fastTokens = it }, label = { Text("快速模型每日 Token 上限") }) }
                     item { OutlinedTextField(value = mainTokens, onValueChange = { mainTokens = it }, label = { Text("主模型每日 Token 上限") }) }
@@ -119,7 +138,8 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                                 runCatching {
                                     val changed = repository.change(roleId) { current ->
                                         LifeTaskClock.configure(current, current.configuration.copy(mainModelId = mainModel,
-                                            fastModelId = fastModel, fastDailyTokens = fastTokens.toInt(), mainDailyTokens = mainTokens.toInt(), zoneId = zone,
+                                            fastModelId = fastModel, mainReasoningLevel = mainReasoning.name, fastReasoningLevel = fastReasoning.name,
+                                            fastDailyTokens = fastTokens.toInt(), mainDailyTokens = mainTokens.toInt(), zoneId = zone,
                                             outcomeWeights = OutcomeWeights(weights.split(',').map { it.trim().toInt() }),
                                             fastDailyCalls = fastCalls.toInt(), mainDailyCalls = mainCalls.toInt(),
                                             maxContextChars = inputLimit.toInt(), maxOutputTokens = outputLimit.toInt(),
@@ -191,6 +211,7 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                                 "运行ID=${run.id}\n关联头X-Linchuan-Run-ID=${me.rerere.rikkahub.data.ai.lifeCorrelationId(run.id)}\n发起=${run.startedAt?.let { Instant.ofEpochMilli(it).toString() } ?: "未记录"}；结束=${run.finishedAt?.let { Instant.ofEpochMilli(it).toString() } ?: "未记录"}\n" +
                                 "请求模型=${run.modelName.ifBlank { "未记录" }} / ${run.modelId}；响应模型=${run.responseModel ?: "未提供"}；供应商=${run.providerId}\n供应商请求ID=${run.requestId ?: "未提供"}；响应ID=${run.responseId ?: "未提供"}\n" +
                                 "输入Token=${run.promptTokens?.toString() ?: "未知"}；输出Token=${run.completionTokens?.toString() ?: "未知"}；实际总量=${run.actualTokens?.toString() ?: "未确认"}；预算预留=${run.reservedTokens}\n" +
+                                "HTTP=${run.httpStatus?.toString() ?: "未记录"}；推理策略=${run.reasoningLevel ?: "未记录"}；结束原因=${run.finishReason ?: "未记录"}\n" +
                                 "本地输入UTF-8字节=${run.inputBytes}；输出上限=${run.outputLimit}；${run.errorDetail.orEmpty()}")
                         }
                         if (run.mode == "FAST_DAY" && run.purpose == "SIMULATION" && run.retryOf == null &&
