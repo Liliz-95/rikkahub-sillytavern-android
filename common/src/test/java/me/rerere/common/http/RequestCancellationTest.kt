@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class RequestCancellationTest {
-    private class TestCall : Call {
+    private class TestCall : Call by OkHttpClient().newCall(Request.Builder().url("https://example.invalid/test").build()) {
         lateinit var callback: Callback
         var cancelled = false
         var onCancel: () -> Unit = {}
