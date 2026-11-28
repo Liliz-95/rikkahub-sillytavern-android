@@ -7,6 +7,10 @@ on:
         description: Build the signed stage APK after batch verification
         type: boolean
         default: false
+      devices_only:
+        description: Verify device persistence only after unit tests and app compilation have passed
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,6 +20,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
+      - name: Require full verification for stage APK
+        if: inputs.build_apk && inputs.devices_only
+        run: echo 'Stage APK requires the full verification batch' && exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
@@ -46,6 +53,7 @@ jobs:
           {"project_info":{"project_number":"123456789012","project_id":"linchuan-base-eval","storage_bucket":"linchuan-base-eval.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456789012:android:1234567890abcdef","android_client_info":{"package_name":"cn.linchuan.android"}},"api_key":[{"current_key":"evaluation-only-no-service"}]}],"configuration_version":"1"}
           JSON
       - name: Life domain tests
+        if: ${{ !inputs.devices_only }}
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon :life:testDebugUnitTest --stacktrace --console=plain
@@ -64,9 +72,7 @@ jobs:
           api-level: 35
           target: google_apis
           arch: x86_64
-          script: |
-            ./gradlew --no-daemon :life:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=cn.linchuan.life.LifePersistenceTest,cn.linchuan.life.LifeM2PersistenceTest,cn.linchuan.life.LifeDiagnosticsTest,cn.linchuan.life.LifeWorldPersistenceTest --stacktrace --console=plain
-            python3 tools/verify_life_instrumentation.py
+          script: bash tools/run_life_instrumentation.sh
       - name: Build signed stage APK
         if: inputs.build_apk
         run: ./gradlew --no-daemon :app:assembleGithubDebug --stacktrace --console=plain
@@ -104,6 +110,7 @@ jobs:
           path: |
             life/build/test-results/testDebugUnitTest/
             life/build/outputs/androidTest-results/
+            life/build/verified-androidTest-results/
             life/build/reports/androidTests/
             life/schemas/
             app/build/test-results/testGithubDebugUnitTest/
