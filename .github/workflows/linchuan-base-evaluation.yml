@@ -1,4 +1,4 @@
-name: Linchuan official base evaluation
+name: RikkaHub minimal build evaluation
 
 on:
   workflow_dispatch:
@@ -11,6 +11,7 @@ permissions:
 jobs:
   measure:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -35,39 +36,29 @@ jobs:
           cat > app/google-services.json <<'JSON'
           {"project_info":{"project_number":"123456789012","project_id":"linchuan-base-eval","storage_bucket":"linchuan-base-eval.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456789012:android:1234567890abcdef","android_client_info":{"package_name":"me.rerere.rikkahub.debug"}},"api_key":[{"current_key":"evaluation-only-no-service"}]},{"client_info":{"mobilesdk_app_id":"1:123456789012:android:1234567890abcdef","android_client_info":{"package_name":"me.rerere.rikkahub"}},"api_key":[{"current_key":"evaluation-only-no-service"}]}],"configuration_version":"1"}
           JSON
-      - name: Build original debug APK
+      - name: Build unsigned evaluation APK
         id: build
-        continue-on-error: true
         run: |
+          # Evaluation only: do not generate or use any signing key.
+          cat > "$RUNNER_TEMP/unsigned-evaluation.gradle" <<'GRADLE'
+          gradle.beforeProject { project ->
+            project.pluginManager.withPlugin('com.android.application') {
+              project.extensions.getByName('androidComponents').finalizeDsl { android ->
+                android.buildTypes.getByName('debug').signingConfig = null
+              }
+            }
+          }
+          GRADLE
           chmod +x gradlew
-          ./gradlew :app:assembleGithubDebug --stacktrace
-      - name: Run original unit tests
-        id: tests
-        continue-on-error: true
-        run: ./gradlew :app:testGithubDebugUnitTest -x :web:buildWebUi --stacktrace
-      - name: Run original Android Lint
-        id: lint
-        continue-on-error: true
-        run: ./gradlew :app:lintGithubDebug -x :web:buildWebUi --stacktrace
-      - name: Publish measurements
-        if: always()
+          ./gradlew --no-daemon --init-script "$RUNNER_TEMP/unsigned-evaluation.gradle" :app:assembleGithubDebug --stacktrace --console=plain
+      - name: Verify build output
+        run: |
+          find app/build/outputs/apk/github/debug -name '*.apk' | grep -q .
+          find app/build/outputs/apk/github/debug -name '*.apk' -exec sha256sum {} \; > app/build/outputs/apk/github/debug/SHA256SUMS
+          echo 'Official c08d720: unsigned APK compilation and packaging only; no tests, Lint, installation or migration verified.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish evaluation APK
         uses: actions/upload-artifact@v4
         with:
-          name: rikkahub-c08d720-evaluation
-          path: |
-            app/build/outputs/apk/github/debug/
-            app/build/test-results/testGithubDebugUnitTest/
-            app/build/reports/tests/testGithubDebugUnitTest/
-            app/build/reports/lint-results-githubDebug.xml
-            app/build/reports/lint-results-githubDebug.html
-      - name: Report actual check outcomes
-        if: always()
-        env:
-          BUILD: ${{ steps.build.outcome }}
-          TESTS: ${{ steps.tests.outcome }}
-          LINT: ${{ steps.lint.outcome }}
-        run: |
-          echo "build=$BUILD tests=$TESTS lint=$LINT" >> "$GITHUB_STEP_SUMMARY"
-          test -f app/build/reports/lint-results-githubDebug.xml
-          find app/build/test-results/testGithubDebugUnitTest -name 'TEST-*.xml' | grep -q .
-          test -n "$(find app/build/outputs/apk/github/debug -name '*.apk' -print -quit)"
+          name: rikkahub-c08d720-unsigned-build-evaluation
+          if-no-files-found: error
+          path: app/build/outputs/apk/github/debug/
