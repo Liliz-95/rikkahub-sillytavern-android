@@ -2,12 +2,13 @@
 
 ## 临川官方底座开发约束
 - 当前开发分支 `linchuan-official`，官方基线 `c08d720036857445038249220a9168009e3160a0`；华灯 `linchuan` 分支保留，不修复其 CI。
-- 先读 `DECISIONS.md`、`PROGRESS.md`、`docs/tasks.md`、`docs/life-stage-one.md` 及对应增量规格。规格只影响开发，不整体放入运行时提示词。
+- 先读 `DECISIONS.md`、`PROGRESS.md`、`docs/tasks.md`、`docs/m1-integration.md` 及对应阶段规格；`docs/life-stage-one.md`仅历史记录。规格只影响开发，不整体放入运行时提示词。
 - 优先复用官方 Provider、角色卡、MCP、Tavily、ElevenLabs；华灯仅参考缓存、记忆/检索/世界书、周期读取、备份迁移。不移植华灯 QuickJS 插件宿主、家管和娱乐功能；官方内部已有 QuickJS 不因此做无关清理。
 - 生活引擎在独立 `:life` 模块；真实设备和身体数据不得进入后台生活请求。默认关闭，页面查看零模型调用；未揭晓结果不得进入前台或 MAIN 模型、日志、搜索索引。
 - 缓存效率与核心数据迁移是交付验收项。禁止直接把华灯数据库写入官方数据库；二者虽均标记 v34，schema 不同。
 - 安装包使用 `cn.linchuan.android` 和现有长期签名，禁止新建密钥；私钥和口令不入 Git、日志或产物。未通过的测试不得记为完成。
 - 仅按当前阶段运行必要检查，不修复无关上游问题、不无限轮询 CI。后续业务按原完整规格与 V1.3–V1.6 增量实施。
+- Git HTTPS连续两次超时后改用已授权GitHub REST API；校验父提交与完整文件树、只允许快进，禁止强推。M1自动化/签名APK交付后直接继续M2，与用户真机验收并行；底层阻塞Bug优先修复。
 
 ## Project Overview
 
