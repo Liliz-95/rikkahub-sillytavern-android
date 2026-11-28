@@ -376,13 +376,9 @@ fun ChatDrawerContent(
                 }
             )
 
-            Row(
-                horizontalArrangement = Arrangement.SpaceAround,
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
-            ) {
+            me.rerere.ui.components.PinnedActionRow(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                actions = {
                 DrawerAction(
                     icon = {
                         Icon(
@@ -458,8 +454,8 @@ fun ChatDrawerContent(
                     Text("语音信箱" + if (unread > 0) " ($unread)" else "")
                 }, onClick = { navController.navigate(Screen.LifePhone(section = "mailbox")) })
 
-                Spacer(Modifier.weight(1f))
-
+                },
+                pinned = {
                 DrawerAction(
                     icon = {
                         Icon(HugeIcons.Settings03, null)
@@ -469,7 +465,8 @@ fun ChatDrawerContent(
                         navController.navigate(Screen.Setting)
                     },
                 )
-            }
+                }
+            )
         }
     }
 

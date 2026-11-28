@@ -476,11 +476,22 @@ class LifeRepository(private val db: LifeDatabase) {
         db.dao().update(run.copy(status = "FAILED", finishedAt = System.currentTimeMillis(), errorCode = code, errorDetail = detail,
             httpStatus = httpStatus ?: run.httpStatus, requestId = requestId?.take(200) ?: run.requestId))
     }
-    suspend fun rejectRun(run: LifeRun, code: String) = db.withTransaction {
-        require(code in setOf("CONFIG_INVALID", "BUDGET_OR_STATE_REJECTED"))
+    suspend fun reservationRejection(run: LifeRun,calls: Int,tokens: Int): Pair<String,String> = db.withTransaction {
+        val state=read(run.roleId)
+        val used=db.dao().runs(run.roleId,run.day).filter { it.status!="REJECTED" && it.mode.startsWith("FAST_")==run.mode.startsWith("FAST_") }
+        val spent=used.sumOf { (it.actualTokens ?: it.reservedTokens).toLong() }
+        when {
+            !state.enabled || state.epoch!=run.epoch || state.configVersion!=run.configVersion -> "STATE_CHANGED" to "角色已暂停或配置版本/epoch已变化；未发出请求。"
+            used.size>=calls -> "CALL_BUDGET_EXHAUSTED" to ("调用已用"+used.size+"/"+calls+"，失败和独立测试均计入；未发出请求。")
+            spent+run.reservedTokens>tokens -> "TOKEN_BUDGET_EXHAUSTED" to ("Token已用"+spent+"/"+tokens+"，本次需预留"+run.reservedTokens+"；原未知预留未释放，未发出请求。")
+            else -> "BUDGET_OR_STATE_REJECTED" to "已有同任务、当日完成记录或恢复资格已变；未重复发出请求。"
+        }
+    }
+    suspend fun rejectRun(run: LifeRun, code: String,detail: String?=null) = db.withTransaction {
+        require(code in setOf("CONFIG_INVALID", "BUDGET_OR_STATE_REJECTED","STATE_CHANGED","CALL_BUDGET_EXHAUSTED","TOKEN_BUDGET_EXHAUSTED"))
         if (db.dao().run(run.id) == null) db.dao().insert(run.copy(status = "REJECTED", actualTokens = 0,
             createdAt = System.currentTimeMillis(), finishedAt = System.currentTimeMillis(), errorCode = code,
-            errorDetail = "请求未发出；检查模型配置、预算或角色版本。此条不占用付费预算，不释放其他调用的预留。"))
+            errorDetail = (detail ?: "请求未发出；检查模型配置、预算或角色版本。此条不占用付费预算，不释放其他调用的预留。").take(300)))
     }
     /** Deterministic reconciliation only. Never release uncertain billing or replay a model request. */
     suspend fun expireRuns(now: Long) = db.withTransaction {
@@ -490,6 +501,20 @@ class LifeRepository(private val db: LifeDatabase) {
             started > 0 && run.status in setOf("RESERVED", "RUNNING", "RECEIVED") && now - started > limit
         }.forEach { run -> db.dao().update(run.copy(status = "FAILED", finishedAt = now, errorCode = "INTERRUPTED_UNCERTAIN",
             errorDetail = "超出等待期限，可能被系统中断；原结果和费用未确认，不自动重试，未知用量继续占用预留。")) }
+    }
+    suspend fun recoveryStatus(role: String,parentId: String,now: Long): LifeRecoveryEligibility = db.withTransaction {
+        LifeRecoveryPolicy.assess(read(role),db.dao().run(parentId),db.dao().allRuns(),now)
+    }
+    suspend fun recoveryRejected(role: String,parentId: String,check: LifeRecoveryEligibility,now: Long) = db.withTransaction {
+        val state=read(role)
+        val row=LifeRun("recovery-rejected:"+role+":"+java.util.UUID.randomUUID(),role,check.day,"FAST_DAY",state.epoch,state.configVersion,
+            maxOf(1,check.referenceReserve),actualTokens=0,status="REJECTED",createdAt=now,finishedAt=now,retryOf=parentId,
+            errorCode="RECOVERY_"+check.code,errorDetail=check.detail.take(300))
+        db.dao().insert(row)
+    }
+    suspend fun noteRunAudit(id: String,note: String) = db.withTransaction {
+        val run=db.dao().run(id) ?: return@withTransaction
+        db.dao().update(run.copy(errorDetail=(note.take(180)+"；"+run.errorDetail.orEmpty()).take(300)))
     }
     private fun canRetry(run: LifeRun, role: String, day: String, epoch: Long, config: Long) =
         run.roleId == role && run.day == day && run.epoch == epoch && run.configVersion == config &&

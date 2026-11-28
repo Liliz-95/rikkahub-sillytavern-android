@@ -29,7 +29,7 @@ class LifeDiagnosticWorker(context: Context, parameters: WorkerParameters) : Cor
             val run = LifeRun("$role:${state.epoch}:diagnostic:$id", role, day, LifeMode.FAST_DAY.name,
                 state.epoch, state.configVersion, reserved, purpose = "DIAGNOSTIC")
             val settings = GlobalContext.get().get<SettingsStore>().settingsFlow.first()
-            val result = LifeModelGateway(GlobalContext.get().get<ProviderManager>(org.koin.core.qualifier.named("lifeProviders")), repository, GlobalContext.get().get<UsageRecorder>())
+            val result = LifeModelGateway(GlobalContext.get().get<ProviderManager>(org.koin.core.qualifier.named("lifeProviders")), repository, GlobalContext.get().get<UsageRecorder>(), { "；WorkerStopReason="+stopReason+"；已停止="+isStopped })
                 .execute(settings, request, run, config.fastDailyCalls, config.fastDailyTokens) { text ->
                     require(text.trim() == "LINCHUAN_OK") { "Diagnostic response did not match contract" }
                     LifeModelResult()

@@ -265,10 +265,7 @@ val dataSourceModule = module {
         ProviderManager(client = get(), context = get(), accountCredentials = get<ProviderAccountManager>())
     }
     single(org.koin.core.qualifier.named("lifeProviders")) {
-        ProviderManager(client = get<OkHttpClient>().newBuilder()
-            .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 2; maxRequestsPerHost = 2 })
-            .retryOnConnectionFailure(false)
-            .callTimeout(2, TimeUnit.MINUTES).build(),
+        ProviderManager(client = me.rerere.rikkahub.data.ai.LifeTransportAudit.client(get<OkHttpClient>()),
             context = get(), accountCredentials = get<ProviderAccountManager>())
     }
 

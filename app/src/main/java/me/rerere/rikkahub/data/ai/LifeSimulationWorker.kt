@@ -86,11 +86,18 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
                 (if (fastMode(mode)) "\n仅客观刚性工作/会议/通勤可设rigid=true。周末和其他非刚性活动只能作为环境机会，程序不会把它们排入已接受日程，由主模型在已有窗口自主决定。" else "\n可用opportunityId表示自主选择已有环境机会，也可不选择。不需要用户逐项审批，不增加额外唤醒。")
             val retryOf = inputData.getString("retryOf")
             val prior = retryOf?.let { repository.retrySource(it, roleId, currentDay, state.epoch, state.configVersion) }
-            if (retryOf != null && prior == null) return Result.failure()
+            if (retryOf != null && prior == null) {
+                val rejected=repository.recoveryStatus(roleId,retryOf,now)
+                repository.recoveryRejected(roleId,retryOf,rejected.copy(allowed=false,code=if(rejected.allowed)"TASK_CHANGED" else rejected.code),now)
+                return Result.failure()
+            }
             val nativePlan = if (mode in setOf(LifeMode.FAST_DAY, LifeMode.FAST_WEEK)) {
                 if (prior != null) {
                     if (prior.privateInput.trim().startsWith("[")) NativeLifePlan(rolls = Json.decodeFromString<List<Int>>(prior.privateInput))
-                    else Json.decodeFromString<NativeLifePlan>(prior.privateInput)
+                    else Json.decodeFromString<NativeLifePlan>(prior.privateInput).let { original ->
+                        val remaining=original.events.filter { it.startsAt>=now+60000 }
+                        original.copy(events=remaining,bindings=original.bindings.filter { binding -> remaining.any { it.id==binding.eventId } })
+                    }
                 } else LifeWorldRepository(LifeDatabase.get(applicationContext)).nativePlan(state, now, SecureRandom().nextLong(), mode == LifeMode.FAST_WEEK).copy(photoSeed = SecureRandom().nextLong())
             } else null
             val rolls = nativePlan?.rolls ?: if (mode == LifeMode.MAIN_ACTION) List(16) { SecureRandom().nextInt(100)+1 } else emptyList()
@@ -133,7 +140,7 @@ class LifeSimulationWorker(context: Context, params: WorkerParameters) : Corouti
             val run = LifeRun(runId, roleId, inputData.getString("day").orEmpty(), mode.name,
                 state.epoch, state.configVersion, reserved, privateInput = privateInput, retryOf = retryOf)
             val fast = mode.name.startsWith("FAST_")
-            val accepted = LifeModelGateway(GlobalContext.get().get<ProviderManager>(org.koin.core.qualifier.named("lifeProviders")), repository, GlobalContext.get().get<UsageRecorder>()).execute(settings, bounded, run,
+            val accepted = LifeModelGateway(GlobalContext.get().get<ProviderManager>(org.koin.core.qualifier.named("lifeProviders")), repository, GlobalContext.get().get<UsageRecorder>(), { "；WorkerStopReason="+stopReason+"；已停止="+isStopped }).execute(settings, bounded, run,
                 if (fast) config.fastDailyCalls else config.mainDailyCalls,
                 if (fast) config.fastDailyTokens else config.mainDailyTokens) { output ->
                 val raw = output.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
@@ -343,19 +350,30 @@ object LifeSimulationScheduler {
         val day = Instant.ofEpochMilli(now).atZone(ZoneId.of(state.configuration.zoneId)).toLocalDate().toString()
         enqueue(context, state, LifeSlot(LifeMode.FAST_DAY, now, day), now)
     }
-    fun retryToday(context: Context, state: LifeState, parentId: String) {
-        require(state.enabled)
-        val now = System.currentTimeMillis()
-        val day = Instant.ofEpochMilli(now).atZone(ZoneId.of(state.configuration.zoneId)).toLocalDate().toString()
-        enqueue(context, state, LifeSlot(LifeMode.FAST_DAY, now, day), now, retryOf = parentId)
+    suspend fun retryToday(context: Context,state: LifeState,parentId: String): String {
+        val now=System.currentTimeMillis()
+        val repository=LifeRepository(LifeDatabase.get(context))
+        val check=repository.recoveryStatus(state.roleId,parentId,now)
+        if(!check.allowed) {
+            repository.recoveryRejected(state.roleId,parentId,check,now)
+            return "恢复未入队："+check.detail+" 调用 "+check.callsUsed+"/"+check.callsLimit+"；Token "+check.tokensUsed+"/"+check.tokensLimit+"。未发出模型请求。"
+        }
+        val current=repository.states.first().first { it.roleId==state.roleId }
+        val (workId,operation)=enqueue(context,current,LifeSlot(LifeMode.FAST_DAY,now,check.day),now,retryOf=parentId)
+        return try {
+            kotlinx.coroutines.withContext(Dispatchers.IO) { operation.result.get(15,TimeUnit.SECONDS) }
+            "已入队："+check.day+"，任务 "+workId+"。复用原计划，旧预留保留；最终预算仍会校验。"
+        } catch(cancelled: CancellationException) { throw cancelled }
+        catch(_: Exception) { "入队结果未确认：任务 "+workId+"。请查看对应任务状态，勿重复点击；未自动重试。" }
     }
-    private fun enqueue(context: Context, state: LifeState, slot: LifeSlot, now: Long, experienceId: String? = null, retryOf: String? = null) {
+    private fun enqueue(context: Context, state: LifeState, slot: LifeSlot, now: Long, experienceId: String? = null, retryOf: String? = null): Pair<String,androidx.work.Operation> {
         val work = OneTimeWorkRequestBuilder<LifeSimulationWorker>()
             .setInputData(workDataOf("role" to state.roleId, "epoch" to state.epoch, "mode" to slot.mode.name,
                 "scheduled" to slot.at, "day" to slot.day, "experience" to experienceId, "retryOf" to retryOf))
             .setInitialDelay((slot.at - now).coerceAtLeast(0), TimeUnit.MILLISECONDS)
             .addTag("life:${state.roleId}").build()
-        WorkManager.getInstance(context).enqueueUniqueWork(if (retryOf != null) "life-retry:$retryOf" else "life-model:${slot.runId(state.roleId, state.epoch)}:${experienceId.orEmpty()}",
+        val operation=WorkManager.getInstance(context).enqueueUniqueWork(if (retryOf != null) "life-retry:$retryOf" else "life-model:${slot.runId(state.roleId, state.epoch)}:${experienceId.orEmpty()}",
             ExistingWorkPolicy.KEEP, work)
+        return work.id.toString() to operation
     }
 }

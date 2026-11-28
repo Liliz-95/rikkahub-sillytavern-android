@@ -25,6 +25,7 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
     val states by repository.overviews.collectAsState(initial = emptyList())
     var selected by remember { mutableStateOf(roles.firstOrNull()?.first) }
     var error by remember { mutableStateOf<String?>(null) }
+    var recoveryFeedback by remember { mutableStateOf<String?>(null) }
     var retryParent by remember(selected) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val state = states.find { it.roleId == selected }
@@ -210,7 +211,15 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                         }
                         if (run.mode == "FAST_DAY" && run.purpose == "SIMULATION" && run.retryOf == null &&
                             (run.status == "FAILED" || (run.status == "RESERVED" && run.createdAt == 0L))) {
-                            TextButton(onClick = { retryParent = run.id }) { Text("安全恢复今日初始化（可能额外计费）") }
+                            val eligibility by produceState<LifeRecoveryEligibility?>(null,run.id,state?.configVersion,state?.epoch,runs) {
+                                value=repository.recoveryStatus(selected.orEmpty(),run.id,System.currentTimeMillis())
+                            }
+                            val workFlow=remember(run.id) { androidx.work.WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow("life-retry:"+run.id) }
+                            val workInfos by workFlow.collectAsState(initial=emptyList())
+                            val active=workInfos.any { !it.state.isFinished }
+                            TextButton(enabled=eligibility?.allowed==true && !active,onClick = { retryParent = run.id }) { Text("恢复 "+run.day+" 此次日模拟（另占预算）") }
+                            eligibility?.let { check -> Text(check.detail+"\n今日快速调用 "+check.callsUsed+"/"+check.callsLimit+"（含失败/独立测试）；Token "+check.tokensUsed+"/"+check.tokensLimit+"，原预留参考 "+check.referenceReserve) }
+                            if(workInfos.isNotEmpty())Text("对应恢复队列："+workInfos.joinToString { it.id.toString()+" "+it.state.name })
                         }
                     }
                 }
@@ -257,10 +266,14 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                     scope.launch {
                         runCatching {
                             val snapshot = repository.change(roleId) { it }
-                            me.rerere.rikkahub.data.ai.LifeSimulationScheduler.retryToday(context, snapshot, parentId)
-                        }.onFailure { error = "恢复未启动，请核对角色、日期及预算。" }
+                            recoveryFeedback = me.rerere.rikkahub.data.ai.LifeSimulationScheduler.retryToday(context, snapshot, parentId)
+                        }.onFailure { recoveryFeedback = "恢复未启动，请核对角色、日期及预算。未自动重试。" }
                     }
                 }) { Text("保留原预留并尝试一次") }
             }, dismissButton = { TextButton(onClick = { retryParent = null }) { Text("取消") } })
+    }
+    recoveryFeedback?.let { feedback ->
+        AlertDialog(onDismissRequest={recoveryFeedback=null},title={Text("日模拟恢复状态")},text={Text(feedback)},
+            confirmButton={TextButton(onClick={recoveryFeedback=null}) { Text("知道了") }})
     }
 }

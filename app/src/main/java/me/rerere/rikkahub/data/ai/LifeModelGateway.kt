@@ -16,7 +16,7 @@ import me.rerere.ai.provider.ProviderHttpException
 
 /** No ChatService, Conversation, MCP, device tools or chat history enter this gateway. */
 class LifeModelGateway(private val providers: ProviderManager, private val repository: LifeRepository,
-    private val usageRecorder: UsageRecorder) {
+    private val usageRecorder: UsageRecorder, private val cancellationContext: ()->String = { "" }) {
     suspend fun execute(settings: Settings, request: LifeRequest, run: LifeRun,
         dailyCalls: Int, dailyTokens: Int, decodeOutput: suspend (String) -> LifeModelResult): Boolean {
         require(request.mode != LifeMode.FRONT_CHAT && request.mode.name == run.mode)
@@ -35,27 +35,36 @@ class LifeModelGateway(private val providers: ProviderManager, private val repos
         require(run.reservedTokens >= reserved)
         val prepared = audit.copy(modelName = model.modelId, providerId = provider.id.toString())
         if (!repository.reserve(prepared, dailyCalls, dailyTokens)) {
-            repository.rejectRun(prepared, "BUDGET_OR_STATE_REJECTED")
+            val reason=repository.reservationRejection(prepared,dailyCalls,dailyTokens)
+            repository.rejectRun(prepared,reason.first,reason.second)
             return false
         }
         // No automatic retry: a network timeout can still have consumed provider budget.
         val source = if (run.mode.startsWith("FAST_")) UsageSource.LIFE_FAST else UsageSource.LIFE_MAIN
         var stage = "NETWORK"
+        val trace=LifeTransportAudit.begin(run.id)
+        var usageNotice=""
         try {
             val envelope = request.providerEnvelope(model, run)
             repository.startRun(run.id, model.id.toString(), model.modelId, provider.id.toString(),
                 request.system.toByteArray(Charsets.UTF_8).size + request.context.toByteArray(Charsets.UTF_8).size, request.maxOutputTokens,
                 envelope.params.reasoningLevel.name)
-            val result = withTimeout(150000) { usageRecorder.wrap(providers.getProviderByType(provider),
-                UsageTag(source, Uuid.parse(run.roleId))).generateText(
-                providerSetting = provider,
-                messages = envelope.messages, params = envelope.params
-            ) }
-            val usage = result.usage
-            val actual = usage?.let { it.promptTokens.toLong() + it.completionTokens }?.takeIf { it > 0 }
+            val result = withTimeout(150000) {
+                val received=usageRecorder.wrap(providers.getProviderByType(provider),UsageTag(source,Uuid.parse(run.roleId))).generateText(
+                    providerSetting=provider,messages=envelope.messages,params=envelope.params)
+                val reported=received.usage
+                if(reported!=null && reported.completionTokens>request.maxOutputTokens)usageNotice="；供应商输出用量="+reported.completionTokens+"超过请求上限="+request.maxOutputTokens+"（当前诊断未取得推理细分）"
+                if(reported!=null && reported.promptTokens.toLong()+reported.completionTokens>run.reservedTokens)usageNotice+="；实际用量超过预留，后续按实际额度拦截"
+                stage="USAGE_SAVE"
+                withContext(NonCancellable+Dispatchers.IO) {
+                    repository.receiveRun(run.id,received.requestId,received.usage?.promptTokens,received.usage?.completionTokens,
+                        received.id.takeIf { it.isNotBlank() },received.model.takeIf { it.isNotBlank() },received.finishReason,received.httpStatus)
+                }
+                received
+            }
+            val usage=result.usage
+            val actual=usage?.let { it.promptTokens.toLong()+it.completionTokens }?.takeIf { it>0 }
                 ?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: run.reservedTokens
-            repository.receiveRun(run.id, result.requestId, usage?.promptTokens, usage?.completionTokens,
-                result.id.takeIf { it.isNotBlank() }, result.model.takeIf { it.isNotBlank() }, result.finishReason, result.httpStatus)
             stage = "OUTPUT_VALIDATION"
             val output = decodeOutput(result.message.toText())
             stage = "COMMIT"
@@ -81,6 +90,11 @@ class LifeModelGateway(private val providers: ProviderManager, private val repos
             val nativeReason = error.message?.takeIf { it.matches(Regex("LIFE_[A-Z_]{1,60}")) }.orEmpty()
             repository.failRun(run.id, code, "阶段=$stage；异常类型=$kind；校验=$nativeReason；未自动重试。未记录原始响应或密钥。")
             throw error
+        } finally {
+            withContext(NonCancellable+Dispatchers.IO) {
+                runCatching { repository.noteRunAudit(run.id,cancellationContext()+trace.summary()+usageNotice) }
+            }
+            LifeTransportAudit.end(run.id,trace)
         }
     }
 }

@@ -100,6 +100,14 @@ fun LifePhonePage(roleId: String? = null, section: String = "home") {
                 if (section == "food") items(data.stock.filter { it.food }, key = { it.id }) { stock ->
                     CardGroup { item(headlineContent = { Text(stock.name) }, supportingContent = { Text("${stock.quantity} ${stock.unit} · ${stamp(stock.receivedAt)}入库") }) }
                 }
+                if(section=="culture") item {
+                    Text("初始兴趣背景与动态作品进度分别记录。兴趣种子不表示已开始或已完成经历。\n"+data.background?.interests.orEmpty().joinToString("\n"))
+                    if(data.tracks.isEmpty())Text("尚无动态作品/训练进度；由主模型在既有行动窗口自主选择，不为填充页面编造经历。")
+                }
+                if(section=="projects") item {
+                    Text("职业背景："+(data.background?.occupation ?: "使用已配置的职业摘要"))
+                    if(data.projects.isEmpty())Text("尚无已创建的具体项目；固定工作职责和后续项目成长分别记录。")
+                }
                 if (section == "culture") items(data.tracks, key = { it.id }) { track ->
                     CardGroup { item(headlineContent = { Text(track.name) }, supportingContent = { Text("${status(track.status.name)} · 第${track.cycle}周期\n进度 ${track.current}/${track.target ?: "未设目标"} · 累计${track.accumulatedMillis / 60000}分钟\n${track.review}") }) }
                 }

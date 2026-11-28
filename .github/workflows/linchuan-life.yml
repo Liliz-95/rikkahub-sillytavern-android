@@ -63,10 +63,10 @@ jobs:
           ./gradlew --no-daemon :life:testDebugUnitTest --stacktrace --console=plain
           ./gradlew --no-daemon :search:testDebugUnitTest --tests '*BackgroundTavilyTest' --stacktrace --console=plain
           ./gradlew --no-daemon :common:testDebugUnitTest --tests '*RequestCancellationTest' --stacktrace --console=plain
-          ./gradlew --no-daemon :app:testGithubDebugUnitTest --tests '*PendingRestoreTest' --tests '*AmapLifeServiceTest' --tests '*LifeBackupPolicyTest' --tests '*LifeWireIsolationTest' --tests '*LifeReasoningCompatibilityTest' --tests '*LifeVoiceQuoteTest' --tests '*ConversationInboxTest' --stacktrace --console=plain
+          ./gradlew --no-daemon :app:testGithubDebugUnitTest --tests '*PendingRestoreTest' --tests '*AmapLifeServiceTest' --tests '*LifeBackupPolicyTest' --tests '*LifeWireIsolationTest' --tests '*LifeReasoningCompatibilityTest' --tests '*LifeBackgroundTransportTest' --tests '*LifeVoiceQuoteTest' --tests '*ConversationInboxTest' --stacktrace --console=plain
       - name: Compile app integration and persistence tests
         if: ${{ !inputs.models_only }}
-        run: ./gradlew --no-daemon :life:assembleDebugAndroidTest --stacktrace --console=plain
+        run: ./gradlew --no-daemon :life:assembleDebugAndroidTest :ui:assembleDebugAndroidTest --stacktrace --console=plain
       - name: Enable KVM
         if: ${{ !inputs.models_only }}
         run: |

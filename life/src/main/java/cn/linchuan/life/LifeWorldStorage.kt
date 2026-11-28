@@ -32,7 +32,7 @@ data class LifeWorldConfiguration(val maxActiveProjects: Int = 3,
 
 @Serializable
 data class LifeWorldMeta(val roleId: String, val initializedAt: Long? = null, val version: Long = 1,
-    val configuration: LifeWorldConfiguration = LifeWorldConfiguration(), val lastMarketDay: String = "",
+    val configuration: LifeWorldConfiguration = LifeWorldConfiguration(), val background: LifeRoleBackground? = null, val lastMarketDay: String = "",
     val marketPeakCents: Long = 0, val lastDrawdownAlertDay: String = "", val linchuanPreset: Boolean = false, val marketCostBasis: Map<String, Long> = emptyMap(),
     val supplyPeriods: Map<String, Long> = emptyMap(), val supplyStarts: Map<String, Long> = emptyMap(), val fundNavBps: Long = 10000, val fundHighWaterNavBps: Long = 10000) {
     init { require(roleId.isNotBlank() && version > 0 && marketPeakCents >= 0 && marketCostBasis.values.all { it >= 0 } && fundNavBps >= 0 && fundHighWaterNavBps >= 0) }

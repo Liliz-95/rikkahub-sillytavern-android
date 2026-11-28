@@ -27,7 +27,7 @@ data class LifeWorldSave(val meta: LifeWorldMeta, val economy: LifeEconomy,
 data class LifeWorldOverview(val roleId: String, val initializedAt: Long?, val configuration: LifeWorldConfiguration,
     val accounts: List<LifeAccount>, val recentLedger: List<LifeLedgerEntry>, val orders: List<LifeOrder>,
     val stock: List<LifeStock>, val tracks: List<LifeActivityTrack>, val projects: List<LifeProject>,
-    val offers: List<VisibleFollowUp>, val contacts: List<LifeContact>, val ideas: List<LifeIdea>, val fundNavBps: Long)
+    val offers: List<VisibleFollowUp>, val contacts: List<LifeContact>, val ideas: List<LifeIdea>, val fundNavBps: Long, val background: LifeRoleBackground?)
 
 data class LifeProjectPlanningStage(val stageId: String, val trackId: String)
 data class LifeWorldPlanningView(val configuration: LifeWorldConfiguration, val context: String,
@@ -48,6 +48,8 @@ class LifeWorldRepository(private val db: LifeDatabase) {
         val life = db.dao().state(role)?.let { json.decodeFromString<LifeState>(it.payload) } ?: LifeState(role)
         val context = buildString {
             append("模拟世界：钱包初始化=${world.meta.initializedAt != null}；金额单位为分；模型不得设置余额或进度；未配置税率时为税前模拟值。\n")
+            val background=world.meta.background ?: LifeRoleBackground.LINCHUAN.takeIf { world.meta.linchuanPreset }
+            background?.let { append("固定职业背景："+it.occupation+"；初始兴趣种子（不是已开始/已完成记录，可自主演变）："+it.interests.joinToString()+"\n") }
             world.economy.accounts.forEach { append("账户 ${it.id} ${it.name} ${it.kind} 余额=${it.balanceCents}\n") }
             world.economy.orders.sortedByDescending { it.purchasedAt }.take(8).forEach {
                 append("订单 ${it.id} 状态=${it.status} online=${it.online} 总价=${it.totalCents} 发货=${it.dispatchAt} 到货=${it.arrivalAt} 拆单=${it.shipments} 说明=${it.logisticsNote}\n")
@@ -85,7 +87,7 @@ class LifeWorldRepository(private val db: LifeDatabase) {
             LifeWorldOverview(role, world.meta.initializedAt, world.meta.configuration, world.economy.accounts,
                 world.economy.ledger.takeLast(100).reversed(), world.economy.orders.sortedByDescending { it.purchasedAt }.take(100),
                 world.economy.stock.filter { it.quantity > 0 }, world.tracks, world.projects,
-                LifeFollowUpEngine.visible(life, world.offers, System.currentTimeMillis()), world.contacts, world.ideas, world.meta.fundNavBps)
+                LifeFollowUpEngine.visible(life, world.offers, System.currentTimeMillis()), world.contacts, world.ideas, world.meta.fundNavBps, world.meta.background ?: LifeRoleBackground.LINCHUAN.takeIf { world.meta.linchuanPreset })
         }
     }
 
@@ -158,7 +160,9 @@ class LifeWorldRepository(private val db: LifeDatabase) {
     /** Explicit user preset selection only. No activation-date income or invented historical return. */
     suspend fun initializeLinchuan(role: String, now: Long): LifeWorldSave = db.withTransaction {
         val world = change(role) { old ->
-            if (old.meta.initializedAt != null) old else {
+            if (old.meta.initializedAt != null) {
+                if(old.meta.linchuanPreset && old.meta.background==null)old.copy(meta=old.meta.copy(background=LifeRoleBackground.LINCHUAN)) else old
+            } else {
                 val economy = LifeEconomyEngine.initialize(old.economy, now, old.meta.configuration.openingAccountCents)
                 val contacts = if (old.contacts.isNotEmpty()) old.contacts else listOf(
                     LifeContact("lu_chengan", "陆承安", "律师", "虚拟大学挚友"),
@@ -166,7 +170,7 @@ class LifeWorldRepository(private val db: LifeDatabase) {
                     LifeContact("chen_yan", "陈砚", "技术负责人", "虚拟旧工作伙伴"),
                     LifeContact("cheng_yue", "程越", "建筑设计师", "虚拟健身及网球搭子", sharedInterests = listOf("网球", "建筑")),
                     LifeContact("parents", "父母", "", "虚拟家庭关系"))
-                old.copy(meta = old.meta.copy(initializedAt = economy.initializedAt, linchuanPreset = true), economy = economy, contacts = contacts)
+                old.copy(meta = old.meta.copy(initializedAt = economy.initializedAt, linchuanPreset = true, background=LifeRoleBackground.LINCHUAN), economy = economy, contacts = contacts)
             }
         }
         LifeRepository(db).change(role) { LifeTaskClock.configure(it, it.configuration.copy(worldVersion = world.meta.version)) }
