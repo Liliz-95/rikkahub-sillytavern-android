@@ -102,6 +102,8 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
     val navController = LocalNavController.current
     val settings by vm.settings.collectAsStateWithLifecycle()
     val launchCount by vm.launchCount.collectAsStateWithLifecycle()
+    var showLife by remember { mutableStateOf(false) }
+    if (showLife) LifeTimelineDialog(settings.assistants.map { it.id.toString() to it.name }) { showLife = false }
     val filesManager: FilesManager = koinInject()
     val localNetworkPermission = rememberLocalNetworkPermissionState()
     val notificationPermission = rememberNotificationPermissionState()
@@ -173,6 +175,9 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
                 }
             }
 
+            item("lifeTimeline") {
+                Button(onClick = { showLife = true }) { Text("模拟生活时间线") }
+            }
             item("generalSettings") {
                 var colorMode by rememberColorMode()
                 val containerColor = MaterialTheme.colorScheme.primaryContainer
