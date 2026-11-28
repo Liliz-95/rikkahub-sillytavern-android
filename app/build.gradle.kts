@@ -16,6 +16,9 @@ plugins {
 
 android {
     namespace = "me.rerere.rikkahub"
+    lint {
+        xmlReport = true
+    }
     compileSdk {
         version = release(37) {
             minorApiLevel = 2
