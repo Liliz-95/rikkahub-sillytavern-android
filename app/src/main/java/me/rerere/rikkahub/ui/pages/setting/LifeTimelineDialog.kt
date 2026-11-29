@@ -211,7 +211,7 @@ fun LifeTimelineDialog(roles: List<Pair<String, String>>, models: List<Pair<Stri
                         }
                         if (run.mode == "FAST_DAY" && run.purpose == "SIMULATION" && run.retryOf == null &&
                             (run.status == "FAILED" || (run.status == "RESERVED" && run.createdAt == 0L))) {
-                            val eligibility by produceState<LifeRecoveryEligibility?>(null,run.id,state?.configVersion,state?.epoch,runs) {
+                            val eligibility by produceState<LifeRecoveryEligibility?>(null,run.id,state?.configVersion,state?.enabled,runs) {
                                 value=repository.recoveryStatus(selected.orEmpty(),run.id,System.currentTimeMillis())
                             }
                             val workFlow=remember(run.id) { androidx.work.WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow("life-retry:"+run.id) }
