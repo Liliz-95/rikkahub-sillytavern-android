@@ -33,7 +33,7 @@ class LifeRecoveryPersistenceTest {
             val repo=LifeRepository(db);repo.change("r") { it.copy(enabled=true) }
             val run=LifeRun("used","r","day","FAST_DAY",0,0,760,purpose="DIAGNOSTIC")
             assertTrue(repo.reserve(run,3,1000));repo.startRun(run.id,"model","model","provider",120,128)
-            repo.receiveRun(run.id,"request",800,269)
+            repo.receiveRun(run.id,"request",36,269,reportedTotal=1069)
             repo.complete(run.id,1069,emptyList())
             assertEquals(1069,db.dao().run(run.id)!!.actualTokens)
             assertEquals(760,db.dao().run(run.id)!!.reservedTokens)

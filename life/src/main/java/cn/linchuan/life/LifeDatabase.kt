@@ -457,13 +457,14 @@ class LifeRepository(private val db: LifeDatabase) {
     }
     /** Persist known billing/response identity BEFORE any output schema/route validation. */
     suspend fun receiveRun(id: String, requestId: String?, prompt: Int?, completion: Int?, responseId: String? = null,
-        responseModel: String? = null, finishReason: String? = null, httpStatus: Int? = null) = db.withTransaction {
+        responseModel: String? = null, finishReason: String? = null, httpStatus: Int? = null, reportedTotal: Int? = null) = db.withTransaction {
         val run = db.dao().run(id) ?: error("Unknown life run")
         require(run.status == "RUNNING")
         require((prompt == null || prompt >= 0) && (completion == null || completion >= 0))
         require(httpStatus == null || httpStatus in 200..299)
-        val actual = if (prompt != null && completion != null && prompt.toLong() + completion > 0)
-            (prompt.toLong() + completion).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() else null
+        require(reportedTotal==null || reportedTotal>=0)
+        val componentTotal=if(prompt!=null && completion!=null)prompt.toLong()+completion else 0L
+        val actual=maxOf(componentTotal,(reportedTotal ?: 0).toLong()).takeIf { it>0 }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()
         db.dao().update(run.copy(status = "RECEIVED", requestId = requestId?.take(200), promptTokens = prompt,
             completionTokens = completion, actualTokens = actual, responseId = responseId?.take(200), responseModel = responseModel?.take(200),
             httpStatus = httpStatus, finishReason = finishReason?.takeIf { it in setOf("stop", "length", "tool_calls", "function_call", "content_filter",

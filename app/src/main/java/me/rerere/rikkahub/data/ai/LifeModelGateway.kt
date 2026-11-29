@@ -54,16 +54,16 @@ class LifeModelGateway(private val providers: ProviderManager, private val repos
                     providerSetting=provider,messages=envelope.messages,params=envelope.params)
                 val reported=received.usage
                 if(reported!=null && reported.completionTokens>request.maxOutputTokens)usageNotice="；供应商输出用量="+reported.completionTokens+"超过请求上限="+request.maxOutputTokens+"（当前诊断未取得推理细分）"
-                if(reported!=null && reported.promptTokens.toLong()+reported.completionTokens>run.reservedTokens)usageNotice+="；实际用量超过预留，后续按实际额度拦截"
+                if(reported!=null && maxOf(reported.totalTokens.toLong(),reported.promptTokens.toLong()+reported.completionTokens)>run.reservedTokens)usageNotice+="；实际用量超过预留，后续按实际额度拦截"
                 stage="USAGE_SAVE"
                 withContext(NonCancellable+Dispatchers.IO) {
                     repository.receiveRun(run.id,received.requestId,received.usage?.promptTokens,received.usage?.completionTokens,
-                        received.id.takeIf { it.isNotBlank() },received.model.takeIf { it.isNotBlank() },received.finishReason,received.httpStatus)
+                        received.id.takeIf { it.isNotBlank() },received.model.takeIf { it.isNotBlank() },received.finishReason,received.httpStatus,received.usage?.totalTokens)
                 }
                 received
             }
             val usage=result.usage
-            val actual=usage?.let { it.promptTokens.toLong()+it.completionTokens }?.takeIf { it>0 }
+            val actual=usage?.let { maxOf(it.totalTokens.toLong(),it.promptTokens.toLong()+it.completionTokens) }?.takeIf { it>0 }
                 ?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: run.reservedTokens
             stage = "OUTPUT_VALIDATION"
             val output = decodeOutput(result.message.toText())

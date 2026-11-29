@@ -29,3 +29,5 @@
 - P1 503：继承的AIRequestInterceptor/RequestLoggingInterceptor本身均只proceed一次；不认定中转5条均由App发出。专用客户端禁网络重试及重定向，付费请求体标记one-shot阻断HTTP跟随重放；真实socket测试503+Retry-After:0配合官方NETWORK策略验证实际次数。保持Provider适配机制与默认模型不变。
 - P1输出：官方ChatCompletions适配maxTokens→max_tokens；新诊断记录实际线缆字段和值。TokenUsage当前只保留prompt/completion/total/cache，未取得reasoning明细，不把269视作全可见文本。记录供应商实际输出超请求上限及超预留警告，按真实用量计入后续预算，不裁掉用量、不自动加预算。增加实际1069超过预留760后下一请求被拦截的设备回归。
 - P1档案：按既有§10.2补充持久化预设所对应的固定职业/初始兴趣背景及老数据只读派生展示，不创建虚构进度；具体项目、作品、状态由主模型既有窗口自主开始。初始种子可随主观偏好演变，不作KPI。
+
+补充预算口径：若供应商total_tokens高于prompt+completion（例如推理成本仅并入总量），生活预算采用两者较大值，不漏记总用量；对应超预留设备回归同时覆盖该情形。原已知36+269=305不会被改写。
